@@ -70,6 +70,17 @@ class ThreatAnalysisState(TypedDict, total=False):
     error: Optional[str]
     token_usage: Optional[Dict[str, int]]
 
+    # Agentic Investigation Workflow Telemetry & State (Phase 1)
+    investigation_plan: Optional[Dict[str, Any]]
+    investigation_queries: List[Dict[str, Any]]
+    investigation_iteration: int
+    max_investigation_iterations: int
+    evidence_gaps: List[Dict[str, Any]]
+    evidence_assessment: Optional[Dict[str, Any]]
+    investigation_history: List[Dict[str, Any]]
+    investigation_decision: Optional[str]  # CONTINUE, GENERATE_REPORT, NEEDS_HUMAN_REVIEW, STOP
+    investigation_status: Optional[str]    # NOT_STARTED, IN_PROGRESS, SUFFICIENT, MAX_ITERATIONS_REACHED, CONFLICT_DETECTED, STOPPED
+
     # Explicit Provider Selection & Invocation Tracking Telemetry
     llm_provider: Optional[str]
     llm_model: Optional[str]

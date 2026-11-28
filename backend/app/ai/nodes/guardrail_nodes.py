@@ -198,11 +198,21 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
         trusted_cands = res["trusted_candidates"] if settings.guardrails_enforce else raw_cands
         trusted_d3f = res["trusted_d3fend"] if settings.guardrails_enforce else raw_d3f
 
+        # Preserve and accumulate quarantined/suspicious telemetry across iterative investigation cycles
+        combined_quarantined = sorted(list(set(state.get("quarantined_document_ids", []) + res["quarantined_document_ids"])))
+        combined_suspicious = sorted(list(set(state.get("suspicious_document_ids", []) + res["suspicious_document_ids"])))
+        prior_status = state.get("retrieved_context_security_status")
+        final_status = res["status"]
+        if combined_quarantined and final_status == "CLEAN":
+            final_status = "SANITIZED"
+        elif prior_status in ["SANITIZED", "UNTRUSTED_CONTENT_DETECTED"] and final_status == "CLEAN":
+            final_status = prior_status
+
         return {
-            "retrieved_context_security_status": res["status"],
-            "retrieved_context_findings": res.get("findings", []),
-            "suspicious_document_ids": res["suspicious_document_ids"],
-            "quarantined_document_ids": res["quarantined_document_ids"],
+            "retrieved_context_security_status": final_status,
+            "retrieved_context_findings": state.get("retrieved_context_findings", []) + res.get("findings", []),
+            "suspicious_document_ids": combined_suspicious,
+            "quarantined_document_ids": combined_quarantined,
             "raw_retrieved_candidates": raw_cands,
             "raw_retrieved_d3fend": raw_d3f,
             "trusted_candidate_techniques": res["trusted_candidates"],

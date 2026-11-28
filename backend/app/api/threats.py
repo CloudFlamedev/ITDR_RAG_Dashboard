@@ -224,6 +224,16 @@ def analyze_threat(
         "validation_status": "PENDING",
         "is_schema_repaired": False,
         "is_fallback_generation": False,
+        # Agentic Investigation Telemetry & State (Phase 1)
+        "investigation_plan": None,
+        "investigation_queries": [],
+        "investigation_iteration": 0,
+        "max_investigation_iterations": 2,
+        "evidence_gaps": [],
+        "evidence_assessment": None,
+        "investigation_history": [],
+        "investigation_decision": None,
+        "investigation_status": "NOT_STARTED",
     }
 
     # Extract request session and user identity for Langfuse tracing
@@ -324,6 +334,14 @@ def analyze_threat(
         "unsupported_attack_ids": result.get("unsupported_attack_ids", []),
         "unsupported_d3fend_ids": result.get("unsupported_d3fend_ids", []),
         "invalid_citations_count": int(result.get("invalid_citations_count", 0) or 0),
+        # Agentic Investigation Telemetry (Phase 1)
+        "evidence_assessment": result.get("evidence_assessment"),
+        "evidence_gaps": result.get("evidence_gaps", []),
+        "investigation_plan": result.get("investigation_plan"),
+        "investigation_queries": result.get("investigation_queries", []),
+        "investigation_history": result.get("investigation_history", []),
+        "investigation_decision": result.get("investigation_decision"),
+        "investigation_iteration": result.get("investigation_iteration", 0),
     }
 
 
