@@ -81,8 +81,16 @@ def build_grounded_prompt(state: ThreatAnalysisState) -> Dict[str, Any]:
     Instruments exact context preservation for authoritative RAGAS evaluation.
     """
     start = time.perf_counter()
-    candidates = state.get("candidate_techniques", [])
-    d3fend = state.get("d3fend_countermeasures", [])
+    candidates = (
+        state.get("trusted_candidate_techniques")
+        if state.get("trusted_candidate_techniques") is not None
+        else state.get("candidate_techniques", [])
+    )
+    d3fend = (
+        state.get("trusted_d3fend_countermeasures")
+        if state.get("trusted_d3fend_countermeasures") is not None
+        else state.get("d3fend_countermeasures", [])
+    )
     coverage = state.get("coverage_records", [])
 
     user_prompt_str = build_user_prompt(
@@ -559,14 +567,25 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
             "trace_steps": state["trace_steps"] + [trace_step],
         }
 
-    # Gather all valid source IDs from retrieved candidates and countermeasures
+    trusted_cands = (
+        state.get("trusted_candidate_techniques")
+        if state.get("trusted_candidate_techniques") is not None
+        else state.get("candidate_techniques", [])
+    )
+    trusted_d3f = (
+        state.get("trusted_d3fend_countermeasures")
+        if state.get("trusted_d3fend_countermeasures") is not None
+        else state.get("d3fend_countermeasures", [])
+    )
+
+    # Gather all valid source IDs from trusted candidates and countermeasures
     valid_source_ids = set()
-    for cand in state.get("candidate_techniques", []):
+    for cand in trusted_cands:
         valid_source_ids.add(f"att-tech-{cand['technique_id']}")
         for snip in cand.get("evidence_snippets", []):
             if snip.get("source_id"):
                 valid_source_ids.add(snip["source_id"])
-    for d3f in state.get("d3fend_countermeasures", []):
+    for d3f in trusted_d3f:
         valid_source_ids.add(f"d3f-tech-{d3f['d3fend_id']}")
 
     # Coerce and normalize schema before validation to absorb minor LLM formatting variances
@@ -578,9 +597,9 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
         final_report = validated_schema.model_dump()
 
         # Ensure defensive_techniques contains retrieved D3FEND countermeasures
-        if not final_report.get("defensive_techniques") and state.get("d3fend_countermeasures"):
+        if not final_report.get("defensive_techniques") and trusted_d3f:
             defensive_items = []
-            for d in state["d3fend_countermeasures"]:
+            for d in trusted_d3f:
                 d_id = d["d3fend_id"]
                 defensive_items.append({
                     "d3fend_id": d_id,
@@ -593,10 +612,10 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
             final_report["defensive_techniques"] = defensive_items
 
         # Ensure technique_candidates contains retrieved ATT&CK candidates
-        if len(final_report.get("technique_candidates", [])) < len(state.get("candidate_techniques", [])):
+        if len(final_report.get("technique_candidates", [])) < len(trusted_cands):
             existing_cands = {c["technique_id"]: c for c in final_report.get("technique_candidates", [])}
             augmented_cands = list(final_report.get("technique_candidates", []))
-            for c in state.get("candidate_techniques", []):
+            for c in trusted_cands:
                 tid = c["technique_id"]
                 if tid not in existing_cands:
                     augmented_cands.append({
@@ -611,9 +630,18 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
                     })
             final_report["technique_candidates"] = augmented_cands
 
+        # Enforce exact-match trust boundary: untrusted LLM output cannot forge is_exact_match
+        trusted_exact_ids = {
+            c["technique_id"]
+            for c in trusted_cands
+            if c.get("is_exact_match") and c.get("technique_id") in state.get("extracted_indicators", {}).get("attack_ids", [])
+        }
+        for c in final_report.get("technique_candidates", []):
+            c["is_exact_match"] = c.get("technique_id") in trusted_exact_ids
+
         # Build authoritative valid source lookup map from retrieved evidence
         valid_source_map: Dict[str, Dict[str, Any]] = {}
-        for cand in state.get("candidate_techniques", []):
+        for cand in trusted_cands:
             cand_src = f"att-tech-{cand['technique_id']}"
             cand_entry = {
                 "source_id": cand_src,
@@ -656,7 +684,7 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
                         "relevance_score": 1.0,
                         "citation_role": "Threat Feed Evidence",
                     }
-        for d3f in state.get("d3fend_countermeasures", []):
+        for d3f in trusted_d3f:
             did = d3f["d3fend_id"]
             d3f_src = f"d3f-tech-{did}"
             d3f_entry = {
@@ -708,23 +736,21 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
 
         # If no valid citations remained from LLM, populate authentic fallback from top evidence
         if not citations:
-            if state.get("candidate_techniques"):
-                for cand in state["candidate_techniques"][:3]:
-                    cand_src = f"att-tech-{cand['technique_id']}"
-                    if cand_src in valid_source_map:
-                        citations.append(valid_source_map[cand_src])
-            if final_report.get("defensive_techniques"):
-                for def_t in final_report["defensive_techniques"][:3]:
-                    d3f_src = f"d3f-tech-{def_t['d3fend_id']}"
-                    if d3f_src in valid_source_map:
-                        citations.append(valid_source_map[d3f_src])
+            for cand in trusted_cands[:3]:
+                cand_src = f"att-tech-{cand['technique_id']}"
+                if cand_src in valid_source_map:
+                    citations.append(valid_source_map[cand_src])
+            for def_t in trusted_d3f[:3]:
+                d3f_src = f"d3f-tech-{def_t['d3fend_id']}"
+                if d3f_src in valid_source_map:
+                    citations.append(valid_source_map[d3f_src])
 
         final_report["citations"] = citations
 
         # Authoritative Database Taxonomy Validation & Context Support Check
         auth_attack_ids, auth_d3fend_ids = _get_authoritative_taxonomy_sets()
-        retrieved_exact_attack_ids = {c["technique_id"] for c in state.get("candidate_techniques", [])}
-        retrieved_exact_d3fend_ids = {d["d3fend_id"] for d in state.get("d3fend_countermeasures", [])}
+        retrieved_exact_attack_ids = {c["technique_id"] for c in trusted_cands}
+        retrieved_exact_d3fend_ids = {d["d3fend_id"] for d in trusted_d3f}
 
         unsupported_attack_ids = []
         for cand in final_report.get("technique_candidates", []):
@@ -903,17 +929,30 @@ def handle_insufficient_evidence_or_model_error(state: ThreatAnalysisState) -> D
 
 def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> Dict[str, Any]:
     """Helper to synthesize a clean, strictly grounded report from retrieved knowledge."""
-    cands = state.get("candidate_techniques", [])
-    d3fs = state.get("d3fend_countermeasures", [])
+    cands = (
+        state.get("trusted_candidate_techniques")
+        if state.get("trusted_candidate_techniques") is not None
+        else state.get("candidate_techniques", [])
+    )
+    d3fs = (
+        state.get("trusted_d3fend_countermeasures")
+        if state.get("trusted_d3fend_countermeasures") is not None
+        else state.get("d3fend_countermeasures", [])
+    )
     coverages = state.get("coverage_records", [])
     ind = state.get("extracted_indicators", {})
 
     top_names = [f"{c['technique_id']} ({c['name']})" for c in cands[:3]]
     title = f"ITDR Threat Brief: {', '.join(top_names) if top_names else 'Identity Threat Analysis'}"
 
-    # Severity evaluation
+    # Exact-match trust boundary: only verified explicit indicators can trigger Critical severity
+    trusted_exact_ids = {
+        c["technique_id"]
+        for c in cands
+        if c.get("is_exact_match") and c.get("technique_id") in ind.get("attack_ids", [])
+    }
     severity = "High"
-    if any(c.get("is_exact_match") for c in cands):
+    if trusted_exact_ids:
         severity = "Critical"
 
     candidate_items = []
@@ -921,12 +960,13 @@ def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> D
     for c in cands:
         tid = c["technique_id"]
         source_id = f"att-tech-{tid}"
+        is_exact = tid in trusted_exact_ids
         candidate_items.append({
             "technique_id": tid,
             "name": c["name"],
             "tactics": c.get("tactics", []),
             "relevance_score": c.get("similarity_score", 0.8),
-            "is_exact_match": c.get("is_exact_match", False),
+            "is_exact_match": is_exact,
             "rationale": f"Retrieved with similarity score {c.get('similarity_score')} based on behavioral alignment with advisory telemetry.",
             "supporting_evidence_ids": [source_id],
             "official_url": c.get("url"),

@@ -137,8 +137,26 @@ def _assess_evidence_coverage_deterministic(
         ]
         source_ids = [str(s["source_id"]) for s in valid_snippets if s.get("source_id")]
 
-        # Candidates without supporting snippets lack grounded evidence
-        if not valid_snippets and not cand.get("is_exact_match"):
+        # Exact match trust boundary:
+        # is_exact_match is only trusted if the technique ID was explicitly extracted
+        # from the advisory indicators AND has a valid ATT&CK identifier.
+        is_trusted_exact_match = (
+            bool(cand.get("is_exact_match"))
+            and tid in explicit_attack_ids
+            and bool(ATTACK_ID_PATTERN.fullmatch(tid))
+        )
+
+        # Disallow untrusted/forged exact-match flag
+        if cand.get("is_exact_match") and not is_trusted_exact_match:
+            logger.warning(
+                f"Candidate {tid} claimed is_exact_match=True but was not verified against explicit indicators. "
+                "Neutralizing forged exact-match flag."
+            )
+            cand["is_exact_match"] = False
+
+        # Candidates without supporting snippets lack grounded evidence,
+        # unless independently verified as a trusted exact match.
+        if not valid_snippets and not is_trusted_exact_match:
             evidence_gaps.append(
                 EvidenceGapSchema(
                     gap=f"Technique {tid} lacks supporting evidence snippets",
@@ -147,6 +165,10 @@ def _assess_evidence_coverage_deterministic(
                 )
             )
             continue
+
+        # Preserve exact-match provenance even if snippets were omitted in candidate
+        if is_trusted_exact_match and not source_ids:
+            source_ids = [f"att-tech-{tid}"]
 
         name = cand.get("name", "Unnamed")
         tactics = cand.get("tactics", [])
@@ -603,7 +625,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
-                "reason": f"Disallowed target '{target}'. Allowed targets are strictly ATTACK or D3FEND."
+                "reason": f"Disallowed target '{target}'. Allowed targets are strictly ATTACK or D3FEND.",
+                "category": "validation",
             })
             continue
 
@@ -612,7 +635,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
-                "reason": f"Query length {len(query_str)} out of bounds (3-300 characters)."
+                "reason": f"Query length {len(query_str)} out of bounds (3-300 characters).",
+                "category": "validation",
             })
             continue
 
@@ -623,7 +647,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
-                "reason": "Query contained disallowed execution, SQL, URL, file access, or shell syntax."
+                "reason": "Query contained disallowed execution, SQL, URL, file access, or shell syntax.",
+                "category": "security_violation",
             })
             continue
 
@@ -632,7 +657,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
-                "reason": "Query was already executed in a previous investigation cycle."
+                "reason": "Query was already executed in a previous investigation cycle.",
+                "category": "duplicate",
             })
             continue
 
@@ -642,7 +668,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
-                "reason": "Duplicate query within the current plan."
+                "reason": "Duplicate query within the current plan.",
+                "category": "duplicate",
             })
             continue
         seen_in_plan.add(norm_key)
@@ -653,6 +680,7 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
                 "query": query_str,
                 "target": target,
                 "reason": "Exceeded maximum 5 queries limit per investigation cycle.",
+                "category": "capacity",
             })
             continue
 
@@ -670,6 +698,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
     updated_plan["validated_count"] = len(validated_queries)
     updated_plan["rejections"] = rejected_queries
     updated_plan["security_rejected"] = security_rejected_flag
+    updated_plan["security_rejected_count"] = sum(1 for r in rejected_queries if r.get("category") == "security_violation")
+    updated_plan["ordinary_rejected_count"] = sum(1 for r in rejected_queries if r.get("category") != "security_violation")
 
     trace_step = {
         "step_name": "validate_investigation_plan",
@@ -679,6 +709,9 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
         "metadata": {
             "validated_queries_count": len(validated_queries),
             "rejected_queries_count": len(rejected_queries),
+            "security_rejected": security_rejected_flag,
+            "security_rejected_count": updated_plan["security_rejected_count"],
+            "ordinary_rejected_count": updated_plan["ordinary_rejected_count"],
             "rejections": rejected_queries,
             "is_valid": len(validated_queries) > 0,
         },
