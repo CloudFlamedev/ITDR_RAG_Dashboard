@@ -1,6 +1,7 @@
 import time
 import datetime
 import logging
+import math
 import re
 from typing import Dict, Any, List, Optional, Set
 from sqlalchemy.orm import Session, joinedload
@@ -22,7 +23,35 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 ATTACK_ID_PATTERN = re.compile(r"^T\d{4}(?:\.\d{3})?$")
-D3FEND_ID_PATTERN = re.compile(r"^D3-[A-Z0-9]+", re.IGNORECASE)
+D3FEND_ID_PATTERN = re.compile(r"^D3-[A-Z0-9]+$", re.IGNORECASE)
+
+
+def validate_and_normalize_retrieval_score(raw_score: Any) -> Optional[float]:
+    """
+    Validates that a retrieval score conforms to the cosine similarity contract [0.0, 1.0],
+    where higher indicates greater semantic similarity (1.0 = exact match, 0.0 = orthogonal/unrelated).
+
+    RetrievalService & VectorStoreService Contract:
+    - Both ATT&CK and D3FEND vector search use cosine similarity (1.0 - cosine_distance).
+    - Higher values represent closer semantic alignment.
+    - Missing (None), non-numeric strings, NaN, +/-inf, negative values (< 0.0), and
+      out-of-range values (> 1.0) violate the contract and return None.
+
+    Returns:
+        float in [0.0, 1.0] if valid, or None if invalid.
+    """
+    if raw_score is None:
+        return None
+    try:
+        val = float(raw_score)
+    except (ValueError, TypeError):
+        return None
+    if math.isnan(val) or math.isinf(val):
+        return None
+    if val < 0.0 or val > 1.0:
+        return None
+    return val
+
 
 # Regex to detect suspicious command execution, SQL injection, external script attempts, or path traversal in queries
 DISALLOWED_QUERY_PATTERNS = [
@@ -93,26 +122,20 @@ def _assess_evidence_coverage_deterministic(
     for cand in candidate_techniques:
         tid = str(cand.get("technique_id") or "").strip()
         # Technique ID must match identifiable ATT&CK format
-        if not tid or not ATTACK_ID_PATTERN.match(tid):
+        if not tid or not ATTACK_ID_PATTERN.fullmatch(tid):
             continue
 
-        raw_score = cand.get("similarity_score", cand.get("vector_score", 0.0))
-        try:
-            score = float(raw_score) if raw_score is not None else 0.0
-            if not (0.0 <= score <= 1.0):
-                score = max(0.0, min(1.0, score))
-        except (TypeError, ValueError):
-            score = 0.0
-
-        # Discard candidates with non-positive or invalid scores
-        if score <= 0.0:
+        score = validate_and_normalize_retrieval_score(cand.get("similarity_score", cand.get("vector_score")))
+        # Discard candidates with non-positive or invalid scores violating retrieval contract
+        if score is None or score <= 0.0:
             continue
 
         snippets = cand.get("evidence_snippets", [])
         valid_snippets = [
             s for s in snippets
-            if isinstance(s, dict) and (s.get("source_id") or s.get("excerpt") or s.get("title"))
+            if isinstance(s, dict) and (s.get("source_id") or s.get("excerpt") or s.get("title") or s.get("content"))
         ]
+        source_ids = [str(s["source_id"]) for s in valid_snippets if s.get("source_id")]
 
         # Candidates without supporting snippets lack grounded evidence
         if not valid_snippets and not cand.get("is_exact_match"):
@@ -120,7 +143,7 @@ def _assess_evidence_coverage_deterministic(
                 EvidenceGapSchema(
                     gap=f"Technique {tid} lacks supporting evidence snippets",
                     category="grounding",
-                    reason=f"Technique {tid} was retrieved but provides no verifying evidence snippets or sources."
+                    reason=f"Technique {tid} was retrieved but provides no verifying evidence snippets or source IDs."
                 )
             )
             continue
@@ -128,12 +151,11 @@ def _assess_evidence_coverage_deterministic(
         name = cand.get("name", "Unnamed")
         tactics = cand.get("tactics", [])
         tactic_str = f" ({', '.join(tactics)})" if tactics else ""
-        source_count = len(valid_snippets)
-        source_info = f", {source_count} source{'s' if source_count != 1 else ''}" if source_count else ""
+        src_provenance = f", sources: {', '.join(source_ids[:3])}" if source_ids else (f", {len(valid_snippets)} sources" if valid_snippets else "")
 
         # Note: Phrased objectively without claiming MITRE reference proves an actual security event occurred
         supported_findings.append(
-            f"Technique {tid} - {name}{tactic_str} identified as relevant MITRE knowledge reference (relevance: {score:.2f}{source_info})."
+            f"Technique {tid} - {name}{tactic_str} identified as relevant MITRE knowledge reference (relevance: {score:.2f}{src_provenance})."
         )
         valid_candidates.append(cand)
 
@@ -189,7 +211,7 @@ def _assess_evidence_coverage_deterministic(
         else:
             valid_d3fend = [
                 d for d in d3fend_countermeasures
-                if isinstance(d, dict) and d.get("d3fend_id") and D3FEND_ID_PATTERN.match(str(d.get("d3fend_id")))
+                if isinstance(d, dict) and d.get("d3fend_id") and D3FEND_ID_PATTERN.fullmatch(str(d.get("d3fend_id")).strip())
             ]
             if not valid_d3fend:
                 evidence_gaps.append(
@@ -330,7 +352,13 @@ def decide_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
     decision = "STOP"
     reason = "Default stop"
 
-    if evidence_status == "CONFLICTING":
+    if settings.guardrails_enforce and (
+        state.get("retrieved_context_security_status") == "BLOCKED"
+        or state.get("input_security_status") == "BLOCKED"
+    ):
+        decision = "NEEDS_HUMAN_REVIEW"
+        reason = "Security guardrail blocked context or input; diverted to human security review."
+    elif evidence_status == "CONFLICTING":
         decision = "NEEDS_HUMAN_REVIEW"
         reason = "Significant conflicting evidence detected across retrieved knowledge sources requiring human review."
     elif evidence_status == "INSUFFICIENT" and not candidates:
@@ -363,11 +391,13 @@ def decide_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
             decision = "GENERATE_REPORT" if candidates else "STOP"
             reason = "Finalizing decision."
 
-    # Compute confidence safely from candidate similarity scores
+    # Compute confidence safely from candidate similarity scores adhering to retrieval contract
     valid_scores = [
-        float(c.get("similarity_score", c.get("vector_score", 0.0)) or 0.0)
+        score
         for c in candidates
         if c.get("technique_id")
+        for score in [validate_and_normalize_retrieval_score(c.get("similarity_score", c.get("vector_score")))]
+        if score is not None
     ]
     conf = max(valid_scores, default=0.0)
 
@@ -417,10 +447,10 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
     for h in history:
         for q in h.get("queries_executed", []):
             if isinstance(q, str):
-                executed_queries.add(q.lower().strip())
+                executed_queries.add(" ".join(q.split()).lower())
         for q_obj in h.get("queries", []) or []:
             if isinstance(q_obj, dict) and q_obj.get("query"):
-                executed_queries.add(q_obj["query"].lower().strip())
+                executed_queries.add(" ".join(str(q_obj["query"]).split()).lower())
 
     planned_queries: List[InvestigationQuerySchema] = []
 
@@ -435,7 +465,8 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
             cand_names = [c.get("name", "") for c in state.get("candidate_techniques", [])[:3]]
             cand_str = " ".join(cand_names) if cand_names else "identity threat defense"
             q_text = f"MITRE D3FEND countermeasures for {cand_str}"[:120].strip()
-            if q_text.lower() not in executed_queries:
+            q_norm = " ".join(q_text.split()).lower()
+            if q_norm not in executed_queries:
                 planned_queries.append(
                     InvestigationQuerySchema(
                         query=q_text,
@@ -443,13 +474,14 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
                         reason=f"Address countermeasure gap: {gap_desc}",
                     )
                 )
-                executed_queries.add(q_text.lower())
+                executed_queries.add(q_norm)
         elif category == "explicit_technique":
             m = re.search(r"\b(T\d{4}(?:\.\d{3})?)\b", gap_desc)
             if m:
                 tid = m.group(1)
                 q_text = f"MITRE ATT&CK technique {tid} procedures and detection"
-                if q_text.lower() not in executed_queries:
+                q_norm = " ".join(q_text.split()).lower()
+                if q_norm not in executed_queries:
                     planned_queries.append(
                         InvestigationQuerySchema(
                             query=q_text,
@@ -457,11 +489,12 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
                             reason=f"Retrieve explicit indicator context for {tid}",
                         )
                     )
-                    executed_queries.add(q_text.lower())
+                    executed_queries.add(q_norm)
         else:
             tactic_name = category.replace("_", " ")
             q_text = f"{target_env} {tactic_name} techniques in identity environments"[:120].strip()
-            if q_text.lower() not in executed_queries:
+            q_norm = " ".join(q_text.split()).lower()
+            if q_norm not in executed_queries:
                 planned_queries.append(
                     InvestigationQuerySchema(
                         query=q_text,
@@ -469,7 +502,7 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
                         reason=f"Targeted search for missing {tactic_name} evidence",
                     )
                 )
-                executed_queries.add(q_text.lower())
+                executed_queries.add(q_norm)
 
         if len(planned_queries) >= 5:
             break
@@ -536,14 +569,15 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
     for h in history:
         for q in h.get("queries_executed", []):
             if isinstance(q, str):
-                previously_executed.add(q.lower().strip())
+                previously_executed.add(" ".join(q.split()).lower())
         for q_obj in h.get("queries", []) or []:
             if isinstance(q_obj, dict) and q_obj.get("query"):
-                previously_executed.add(q_obj["query"].lower().strip())
+                previously_executed.add(" ".join(str(q_obj["query"]).split()).lower())
 
     validated_queries: List[Dict[str, Any]] = []
     rejected_queries: List[Dict[str, Any]] = []
     seen_in_plan: Set[str] = set()
+    security_rejected_flag = False
 
     for item in raw_queries:
         # Pydantic schema validation
@@ -560,6 +594,7 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             continue
 
         query_str = q_model.query.strip()
+        query_norm = " ".join(query_str.split()).lower()
         target = q_model.target.strip().upper()
         reason = q_model.reason.strip()
 
@@ -584,6 +619,7 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
         # 3. Security & Injection validation
         has_disallowed = any(pat.search(query_str) for pat in DISALLOWED_QUERY_PATTERNS)
         if has_disallowed:
+            security_rejected_flag = True
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
@@ -591,8 +627,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             })
             continue
 
-        # 4. Reject previously executed queries
-        if query_str.lower() in previously_executed:
+        # 4. Reject previously executed queries (whitespace & case normalized)
+        if query_norm in previously_executed:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
@@ -600,8 +636,8 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             })
             continue
 
-        # 5. Reject duplicates within the current plan
-        norm_key = f"{target}:{query_str.lower()}"
+        # 5. Reject duplicates within the current plan (whitespace & case normalized)
+        norm_key = f"{target}:{query_norm}"
         if norm_key in seen_in_plan:
             rejected_queries.append({
                 "query": query_str,
@@ -633,6 +669,7 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
     updated_plan["rejected_count"] = len(rejected_queries)
     updated_plan["validated_count"] = len(validated_queries)
     updated_plan["rejections"] = rejected_queries
+    updated_plan["security_rejected"] = security_rejected_flag
 
     trace_step = {
         "step_name": "validate_investigation_plan",
@@ -725,8 +762,12 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
                     if tid in existing_attack_ids:
                         idx = existing_attack_ids[tid]
                         existing = current_candidates[idx]
-                        existing["similarity_score"] = max(float(existing.get("similarity_score", 0.0) or 0.0), float(cand.get("similarity_score", 0.0) or 0.0))
-                        existing["vector_score"] = max(float(existing.get("vector_score", 0.0) or 0.0), float(cand.get("vector_score", 0.0) or 0.0))
+                        cand_sim = validate_and_normalize_retrieval_score(cand.get("similarity_score")) or 0.0
+                        cand_vec = validate_and_normalize_retrieval_score(cand.get("vector_score")) or 0.0
+                        existing_sim = validate_and_normalize_retrieval_score(existing.get("similarity_score")) or 0.0
+                        existing_vec = validate_and_normalize_retrieval_score(existing.get("vector_score")) or 0.0
+                        existing["similarity_score"] = max(existing_sim, cand_sim)
+                        existing["vector_score"] = max(existing_vec, cand_vec)
                         seen_sources = {snip.get("source_id") for snip in existing.get("evidence_snippets", []) if isinstance(snip, dict)}
                         for snip in cand.get("evidence_snippets", []):
                             if isinstance(snip, dict) and snip.get("source_id") not in seen_sources and len(existing.get("evidence_snippets", [])) < 6:

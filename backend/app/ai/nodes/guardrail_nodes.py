@@ -194,25 +194,39 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
             "error": None,
         }
 
-        # In enforce mode, replace candidate techniques and d3fend with trusted sanitized versions
-        trusted_cands = res["trusted_candidates"] if settings.guardrails_enforce else raw_cands
-        trusted_d3f = res["trusted_d3fend"] if settings.guardrails_enforce else raw_d3f
-
         # Preserve and accumulate quarantined/suspicious telemetry across iterative investigation cycles
         combined_quarantined = sorted(list(set(state.get("quarantined_document_ids", []) + res["quarantined_document_ids"])))
         combined_suspicious = sorted(list(set(state.get("suspicious_document_ids", []) + res["suspicious_document_ids"])))
         prior_status = state.get("retrieved_context_security_status")
         final_status = res["status"]
+
         # Earlier trusted context must never override a security block
         if prior_status == "BLOCKED" or res["status"] == "BLOCKED":
             final_status = "BLOCKED"
-            if settings.guardrails_enforce:
-                trusted_cands = []
-                trusted_d3f = []
         elif combined_quarantined and final_status == "CLEAN":
             final_status = "SANITIZED"
         elif prior_status in ["SANITIZED", "UNTRUSTED_CONTENT_DETECTED"] and final_status == "CLEAN":
             final_status = prior_status
+
+        # In enforce mode, replace candidate techniques and d3fend with trusted sanitized versions
+        # When final_status is BLOCKED, clear all candidate techniques and d3fend in enforce mode
+        if settings.guardrails_enforce:
+            if final_status == "BLOCKED":
+                trusted_cands = []
+                trusted_d3f = []
+                trusted_candidate_techniques = []
+                trusted_d3fend_countermeasures = []
+            else:
+                trusted_cands = res["trusted_candidates"]
+                trusted_d3f = res["trusted_d3fend"]
+                trusted_candidate_techniques = res["trusted_candidates"]
+                trusted_d3fend_countermeasures = res["trusted_d3fend"]
+        else:
+            # Monitor mode: retain raw candidates for diagnostic telemetry
+            trusted_cands = raw_cands
+            trusted_d3f = raw_d3f
+            trusted_candidate_techniques = res["trusted_candidates"]
+            trusted_d3fend_countermeasures = res["trusted_d3fend"]
 
         return {
             "retrieved_context_security_status": final_status,
@@ -221,8 +235,8 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
             "quarantined_document_ids": combined_quarantined,
             "raw_retrieved_candidates": raw_cands,
             "raw_retrieved_d3fend": raw_d3f,
-            "trusted_candidate_techniques": res["trusted_candidates"],
-            "trusted_d3fend_countermeasures": res["trusted_d3fend"],
+            "trusted_candidate_techniques": trusted_candidate_techniques,
+            "trusted_d3fend_countermeasures": trusted_d3fend_countermeasures,
             "candidate_techniques": trusted_cands,
             "d3fend_countermeasures": trusted_d3f,
             "review_reasons": review_reasons,

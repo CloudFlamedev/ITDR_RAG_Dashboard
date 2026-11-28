@@ -495,6 +495,11 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                       }`} style={!analysisResult.evidence_assessment?.evidence_status ? { backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', color: 'var(--text-muted)' } : {}}>
                         EVIDENCE: {analysisResult.evidence_assessment?.evidence_status || 'PENDING'}
                       </span>
+                      {analysisResult.investigation_plan?.rejected_count > 0 && (
+                        <span className="badge badge-exposed" title={`${analysisResult.investigation_plan.rejected_count} queries rejected by plan validator`}>
+                          REJECTED QUERIES: {analysisResult.investigation_plan.rejected_count}
+                        </span>
+                      )}
                     </div>
                   </div>
 

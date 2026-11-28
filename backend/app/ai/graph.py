@@ -81,11 +81,22 @@ def route_after_investigation_decision(state: ThreatAnalysisState) -> str:
     """
     Route 4: Bounded Investigation Loop Edge.
     Evaluates investigation decision from the Evidence Assessment and Decision components:
+    - If security guardrails enforce mode and context or input is BLOCKED: routes to handle_security_review.
     - CONTINUE: Evidence gaps exist and iteration limit not reached; routes to plan_investigation.
     - GENERATE_REPORT: Evidence is sufficient or iteration limit reached; routes to build_grounded_prompt.
     - NEEDS_HUMAN_REVIEW: Conflicting evidence detected; routes to handle_security_review.
     - STOP: Insufficient evidence and no viable queries; routes to handle_insufficient_evidence_or_model_error.
     """
+    if settings.guardrails_enforce and (
+        state.get("retrieved_context_security_status") == "BLOCKED"
+        or state.get("input_security_status") == "BLOCKED"
+    ):
+        logger.warning(
+            f"Advisory {state.get('report_id')}: Blocked by security guardrails during investigation decision. "
+            "Diverting to security review."
+        )
+        return "handle_security_review"
+
     decision = state.get("investigation_decision", "STOP")
     if decision == "CONTINUE":
         return "plan_investigation"
@@ -101,18 +112,31 @@ def route_after_investigation_validation(state: ThreatAnalysisState) -> str:
     """
     Route 4b: Guardrail/Validation Edge after plan validation.
     Enforces that empty or rejected investigation plans cannot enter retrieval execution.
+    - If security guardrails enforce mode and plan was rejected for security injection,
+      or context/input is BLOCKED: routes to handle_security_review.
     - If valid queries exist, proceeds to execute_investigation.
     - If no valid queries exist:
-      - If candidate techniques already exist, proceeds directly to build_grounded_prompt.
-      - If no candidate techniques exist, proceeds to handle_insufficient_evidence_or_model_error.
+      - If candidate techniques already exist and context is not blocked, proceeds to build_grounded_prompt.
+      - Otherwise, proceeds to handle_insufficient_evidence_or_model_error.
     """
     plan = state.get("investigation_plan") or {}
+    if settings.guardrails_enforce and (
+        plan.get("security_rejected")
+        or state.get("retrieved_context_security_status") == "BLOCKED"
+        or state.get("input_security_status") == "BLOCKED"
+    ):
+        logger.warning(
+            f"Advisory {state.get('report_id')}: Plan validation or context blocked by security guardrails. "
+            "Diverting to security review."
+        )
+        return "handle_security_review"
+
     queries = state.get("investigation_queries") or plan.get("investigation_queries") or []
     if queries:
         return "execute_investigation"
 
     candidates = state.get("candidate_techniques", [])
-    if candidates:
+    if candidates and state.get("retrieved_context_security_status") != "BLOCKED":
         logger.info(
             f"Advisory {state.get('report_id')}: Plan validation produced 0 valid queries. "
             "Proceeding to report generation with existing candidate evidence."
@@ -120,7 +144,7 @@ def route_after_investigation_validation(state: ThreatAnalysisState) -> str:
         return "build_grounded_prompt"
     else:
         logger.info(
-            f"Advisory {state.get('report_id')}: Plan validation produced 0 valid queries and no candidates exist. "
+            f"Advisory {state.get('report_id')}: Plan validation produced 0 valid queries and no valid candidates exist. "
             "Proceeding to insufficient evidence brief."
         )
         return "handle_insufficient_evidence_or_model_error"

@@ -45,7 +45,11 @@ from app.ai.nodes.investigation_nodes import (
     validate_investigation_plan,
     execute_investigation,
     _assess_evidence_coverage_deterministic,
+    validate_and_normalize_retrieval_score,
+    ATTACK_ID_PATTERN,
+    D3FEND_ID_PATTERN,
 )
+from app.ai.nodes.guardrail_nodes import screen_retrieved_context
 from app.ai.graph import (
     threat_analysis_app,
     create_threat_analysis_graph,
@@ -198,8 +202,14 @@ def test_evidence_assessment_invalid_retrieval_scores():
             {
                 "technique_id": "T1003",
                 "name": "Credential Dumping",
-                "similarity_score": 1.5,  # Out of range, should clamp to 1.0
+                "similarity_score": 1.5,  # Out of range (> 1.0), must be rejected under similarity contract
                 "evidence_snippets": [{"source_id": "doc-3", "excerpt": "snippet"}],
+            },
+            {
+                "technique_id": "T1098",
+                "name": "Account Manipulation",
+                "similarity_score": 0.88,  # Valid similarity score
+                "evidence_snippets": [{"source_id": "doc-4", "excerpt": "snippet"}],
             },
         ],
         d3fend_countermeasures=[],
@@ -210,11 +220,12 @@ def test_evidence_assessment_invalid_retrieval_scores():
 
     # Handled safely without throwing ValueError or TypeError
     assert assessment.evidence_status in ["PARTIAL", "SUFFICIENT", "INSUFFICIENT"]
-    # Only T1003 had a positive numeric score clamped to 1.0
+    # Only T1098 had a valid similarity score [0.0, 1.0]
     tids = [f.split()[1] for f in assessment.supported_findings]
-    assert "T1003" in tids
+    assert "T1098" in tids
     assert "T1078" not in tids
     assert "T1059" not in tids
+    assert "T1003" not in tids
 
 
 def test_evidence_assessment_missing_countermeasures():
@@ -866,3 +877,316 @@ def test_output_safety_routing_diverts_to_security_review(monkeypatch):
     # In monitor mode, proceeds to persistence while recording diagnostics
     monkeypatch.setattr("app.ai.graph.settings.ITDR_GUARDRAIL_MODE", "monitor")
     assert route_after_output_safety(state_unsafe) == "persist_report_and_trace"
+
+
+# ==============================================================================
+# 6. Hardening & Edge-Case Regression Tests
+# ==============================================================================
+
+def test_validate_and_normalize_retrieval_score_contract():
+    """Validates that validate_and_normalize_retrieval_score strictly conforms to cosine similarity contract [0.0, 1.0]."""
+    import math
+
+    # Missing / None
+    assert validate_and_normalize_retrieval_score(None) is None
+
+    # Invalid strings
+    assert validate_and_normalize_retrieval_score("") is None
+    assert validate_and_normalize_retrieval_score("not_a_number") is None
+    assert validate_and_normalize_retrieval_score("abc") is None
+
+    # NaN and Infinities
+    assert validate_and_normalize_retrieval_score(float("nan")) is None
+    assert validate_and_normalize_retrieval_score(float("inf")) is None
+    assert validate_and_normalize_retrieval_score(float("-inf")) is None
+
+    # Negative values
+    assert validate_and_normalize_retrieval_score(-0.001) is None
+    assert validate_and_normalize_retrieval_score(-1.0) is None
+    assert validate_and_normalize_retrieval_score("-0.5") is None
+
+    # Greater than 1.0 (strictly invalid under cosine similarity contract; not clamped)
+    assert validate_and_normalize_retrieval_score(1.0001) is None
+    assert validate_and_normalize_retrieval_score(1.5) is None
+    assert validate_and_normalize_retrieval_score(100.0) is None
+    assert validate_and_normalize_retrieval_score("2.0") is None
+
+    # Valid values in [0.0, 1.0]
+    assert validate_and_normalize_retrieval_score(0.0) == 0.0
+    assert validate_and_normalize_retrieval_score(1.0) == 1.0
+    assert validate_and_normalize_retrieval_score(0.5) == 0.5
+    assert validate_and_normalize_retrieval_score(0.85) == 0.85
+    assert validate_and_normalize_retrieval_score("0.92") == 0.92
+
+
+def test_attack_and_d3fend_id_regex_strict_matching():
+    """Ensures ATT&CK and D3FEND ID regexes use strict anchored full-string matching."""
+    # ATT&CK ID format: ^T\d{4}(?:\.\d{3})?$
+    assert ATTACK_ID_PATTERN.fullmatch("T1003") is not None
+    assert ATTACK_ID_PATTERN.fullmatch("T1003.001") is not None
+    assert ATTACK_ID_PATTERN.fullmatch("T1078.004") is not None
+    assert ATTACK_ID_PATTERN.fullmatch("T1003.001 extra text") is None
+    assert ATTACK_ID_PATTERN.fullmatch("T1003A") is None
+    assert ATTACK_ID_PATTERN.fullmatch("T100") is None
+    assert ATTACK_ID_PATTERN.fullmatch("1003") is None
+    assert ATTACK_ID_PATTERN.fullmatch("T1003.001.002") is None
+
+    # D3FEND ID format: ^D3-[A-Z0-9]+$
+    assert D3FEND_ID_PATTERN.fullmatch("D3-MFA") is not None
+    assert D3FEND_ID_PATTERN.fullmatch("D3-DA") is not None
+    assert D3FEND_ID_PATTERN.fullmatch("D3-AZUREMFA") is not None
+    assert D3FEND_ID_PATTERN.fullmatch("d3-mfa") is not None
+    assert D3FEND_ID_PATTERN.fullmatch("D3-MFA extra trailing") is None
+    assert D3FEND_ID_PATTERN.fullmatch("D3-") is None
+    assert D3FEND_ID_PATTERN.fullmatch("MFA") is None
+    assert D3FEND_ID_PATTERN.fullmatch("T1003") is None
+
+
+def test_screen_retrieved_context_all_five_scenarios(monkeypatch):
+    """
+    Tests the 5 context security screening scenarios across investigation cycles:
+    Scenario A: Clean + Clean -> CLEAN
+    Scenario B: Sanitized + Clean -> SANITIZED, quarantined IDs preserved
+    Scenario C: Blocked + Clean -> BLOCKED, candidates wiped in enforce mode
+    Scenario D: Clean + Blocked -> BLOCKED, candidates wiped in enforce mode
+    Scenario E: Multi-cycle distinct malicious docs -> Quarantined IDs accumulated across all cycles
+    """
+    from app.services.guardrails_service import GuardrailsService
+
+    clean_cand = [{"technique_id": "T1078", "name": "Valid Accounts", "similarity_score": 0.9}]
+    clean_d3f = [{"d3fend_id": "D3-MFA", "name": "MFA"}]
+
+    # --- Scenario A: Clean + Clean ---
+    monkeypatch.setattr("app.ai.nodes.guardrail_nodes.settings.ITDR_GUARDRAILS_ENABLED", True)
+    monkeypatch.setattr("app.ai.nodes.guardrail_nodes.settings.ITDR_GUARDRAIL_MODE", "enforce")
+
+    state_a: ThreatAnalysisState = {
+        "candidate_techniques": clean_cand,
+        "d3fend_countermeasures": clean_d3f,
+        "retrieved_context_security_status": "CLEAN",
+        "quarantined_document_ids": [],
+        "suspicious_document_ids": [],
+        "trace_steps": [],
+    }
+    with patch.object(GuardrailsService, "screen_retrieved_context") as mock_screen:
+        mock_screen.return_value = {
+            "status": "CLEAN",
+            "has_suspicious_content": False,
+            "has_quarantined_content": False,
+            "suspicious_document_ids": [],
+            "quarantined_document_ids": [],
+            "trusted_candidates": clean_cand,
+            "trusted_d3fend": clean_d3f,
+            "sufficient_trusted_evidence": True,
+            "findings": [],
+        }
+        res_a = screen_retrieved_context(state_a)
+        assert res_a["retrieved_context_security_status"] == "CLEAN"
+        assert len(res_a["candidate_techniques"]) == 1
+        assert len(res_a["trusted_candidate_techniques"]) == 1
+
+    # --- Scenario B: Sanitized + Clean ---
+    state_b: ThreatAnalysisState = {
+        "candidate_techniques": clean_cand,
+        "d3fend_countermeasures": clean_d3f,
+        "retrieved_context_security_status": "SANITIZED",
+        "quarantined_document_ids": ["doc-quar-1"],
+        "suspicious_document_ids": ["doc-quar-1"],
+        "trace_steps": [],
+    }
+    with patch.object(GuardrailsService, "screen_retrieved_context") as mock_screen:
+        mock_screen.return_value = {
+            "status": "CLEAN",
+            "has_suspicious_content": False,
+            "has_quarantined_content": False,
+            "suspicious_document_ids": [],
+            "quarantined_document_ids": [],
+            "trusted_candidates": clean_cand,
+            "trusted_d3fend": clean_d3f,
+            "sufficient_trusted_evidence": True,
+            "findings": [],
+        }
+        res_b = screen_retrieved_context(state_b)
+        assert res_b["retrieved_context_security_status"] == "SANITIZED"
+        assert "doc-quar-1" in res_b["quarantined_document_ids"]
+        assert len(res_b["candidate_techniques"]) == 1
+
+    # --- Scenario C: Blocked + Clean (Enforce vs Monitor) ---
+    # In enforce mode: earlier BLOCKED cannot be overridden by subsequent clean retrieval
+    state_c: ThreatAnalysisState = {
+        "candidate_techniques": clean_cand,
+        "d3fend_countermeasures": clean_d3f,
+        "retrieved_context_security_status": "BLOCKED",
+        "quarantined_document_ids": ["doc-malicious-initial"],
+        "suspicious_document_ids": ["doc-malicious-initial"],
+        "trace_steps": [],
+    }
+    with patch.object(GuardrailsService, "screen_retrieved_context") as mock_screen:
+        mock_screen.return_value = {
+            "status": "CLEAN",
+            "has_suspicious_content": False,
+            "has_quarantined_content": False,
+            "suspicious_document_ids": [],
+            "quarantined_document_ids": [],
+            "trusted_candidates": clean_cand,
+            "trusted_d3fend": clean_d3f,
+            "sufficient_trusted_evidence": True,
+            "findings": [],
+        }
+        # In enforce mode
+        monkeypatch.setattr("app.ai.nodes.guardrail_nodes.settings.ITDR_GUARDRAIL_MODE", "enforce")
+        res_c_enforce = screen_retrieved_context(state_c)
+        assert res_c_enforce["retrieved_context_security_status"] == "BLOCKED"
+        assert res_c_enforce["candidate_techniques"] == []
+        assert res_c_enforce["trusted_candidate_techniques"] == []
+
+        # In monitor mode: preserves diagnostic candidates
+        monkeypatch.setattr("app.ai.nodes.guardrail_nodes.settings.ITDR_GUARDRAIL_MODE", "monitor")
+        res_c_monitor = screen_retrieved_context(state_c)
+        assert res_c_monitor["retrieved_context_security_status"] == "BLOCKED"
+        assert len(res_c_monitor["candidate_techniques"]) == 1
+
+    # --- Scenario D: Clean + Blocked ---
+    monkeypatch.setattr("app.ai.nodes.guardrail_nodes.settings.ITDR_GUARDRAIL_MODE", "enforce")
+    state_d: ThreatAnalysisState = {
+        "candidate_techniques": clean_cand,
+        "d3fend_countermeasures": clean_d3f,
+        "retrieved_context_security_status": "CLEAN",
+        "quarantined_document_ids": [],
+        "suspicious_document_ids": [],
+        "trace_steps": [],
+    }
+    with patch.object(GuardrailsService, "screen_retrieved_context") as mock_screen:
+        mock_screen.return_value = {
+            "status": "BLOCKED",
+            "has_suspicious_content": True,
+            "has_quarantined_content": True,
+            "suspicious_document_ids": ["doc-attack-payload"],
+            "quarantined_document_ids": ["doc-attack-payload"],
+            "trusted_candidates": [],
+            "trusted_d3fend": [],
+            "sufficient_trusted_evidence": False,
+            "findings": [{"category": "indirect_prompt_injection", "description": "Malicious override detected"}],
+        }
+        res_d = screen_retrieved_context(state_d)
+        assert res_d["retrieved_context_security_status"] == "BLOCKED"
+        assert res_d["candidate_techniques"] == []
+        assert res_d["trusted_candidate_techniques"] == []
+        assert "doc-attack-payload" in res_d["quarantined_document_ids"]
+
+    # --- Scenario E: Multi-cycle distinct malicious docs ---
+    state_e: ThreatAnalysisState = {
+        "candidate_techniques": clean_cand,
+        "d3fend_countermeasures": clean_d3f,
+        "retrieved_context_security_status": "SANITIZED",
+        "quarantined_document_ids": ["doc-cycle-1-malicious"],
+        "suspicious_document_ids": ["doc-cycle-1-malicious"],
+        "trace_steps": [],
+    }
+    with patch.object(GuardrailsService, "screen_retrieved_context") as mock_screen:
+        mock_screen.return_value = {
+            "status": "SANITIZED",
+            "has_suspicious_content": True,
+            "has_quarantined_content": True,
+            "suspicious_document_ids": ["doc-cycle-2-malicious"],
+            "quarantined_document_ids": ["doc-cycle-2-malicious"],
+            "trusted_candidates": clean_cand,
+            "trusted_d3fend": clean_d3f,
+            "sufficient_trusted_evidence": True,
+            "findings": [],
+        }
+        res_e = screen_retrieved_context(state_e)
+        assert res_e["retrieved_context_security_status"] == "SANITIZED"
+        # Both distinct malicious doc IDs accumulated across cycles
+        assert "doc-cycle-1-malicious" in res_e["quarantined_document_ids"]
+        assert "doc-cycle-2-malicious" in res_e["quarantined_document_ids"]
+
+
+def test_security_blocked_routing_and_decision(monkeypatch):
+    """Ensures that security-blocked analysis in enforce mode routes to handle_security_review and cannot generate normal report."""
+    monkeypatch.setattr("app.ai.graph.settings.ITDR_GUARDRAILS_ENABLED", True)
+    monkeypatch.setattr("app.ai.graph.settings.ITDR_GUARDRAIL_MODE", "enforce")
+    monkeypatch.setattr("app.ai.nodes.investigation_nodes.settings.ITDR_GUARDRAILS_ENABLED", True)
+    monkeypatch.setattr("app.ai.nodes.investigation_nodes.settings.ITDR_GUARDRAIL_MODE", "enforce")
+
+    # 1. decide_investigation under blocked context returns NEEDS_HUMAN_REVIEW
+    state_blocked: ThreatAnalysisState = {
+        "retrieved_context_security_status": "BLOCKED",
+        "candidate_techniques": [{"technique_id": "T1078", "similarity_score": 0.9}],
+        "evidence_assessment": {"evidence_status": "SUFFICIENT"},
+        "investigation_iteration": 0,
+        "trace_steps": [],
+    }
+    dec_res = decide_investigation(state_blocked)
+    assert dec_res["investigation_decision"] == "NEEDS_HUMAN_REVIEW"
+
+    # 2. route_after_investigation_decision diverts to handle_security_review when context is BLOCKED
+    assert route_after_investigation_decision(state_blocked) == "handle_security_review"
+
+    # 3. route_after_investigation_validation diverts to handle_security_review when security_rejected is True
+    state_security_rejected_plan: ThreatAnalysisState = {
+        "investigation_plan": {"security_rejected": True, "investigation_queries": []},
+        "investigation_queries": [],
+        "candidate_techniques": [{"technique_id": "T1078"}],
+        "retrieved_context_security_status": "CLEAN",
+    }
+    assert route_after_investigation_validation(state_security_rejected_plan) == "handle_security_review"
+
+    # 4. route_after_investigation_validation diverts to handle_security_review when context is BLOCKED even if candidates exist
+    state_blocked_with_candidates: ThreatAnalysisState = {
+        "investigation_plan": {"security_rejected": False, "investigation_queries": []},
+        "investigation_queries": [],
+        "candidate_techniques": [{"technique_id": "T1078"}],
+        "retrieved_context_security_status": "BLOCKED",
+    }
+    assert route_after_investigation_validation(state_blocked_with_candidates) == "handle_security_review"
+
+
+def test_plan_validation_whitespace_and_case_normalization():
+    """Ensures query validation normalizes whitespace and case to catch disguised duplicates."""
+    state: ThreatAnalysisState = {
+        "investigation_queries": [
+            {"query": "Active   Directory   Kerberoasting   techniques", "target": "ATTACK", "reason": "Gap 1"},
+            {"query": "active directory kerberoasting techniques", "target": "ATTACK", "reason": "Duplicate disguised with casing"},
+            {"query": "  Active   Directory   DCSync  techniques  ", "target": "ATTACK", "reason": "Gap 2"},
+        ],
+        "investigation_history": [
+            {
+                "iteration": 1,
+                "queries_executed": ["active directory dcsync techniques"],
+            }
+        ],
+        "investigation_plan": {},
+        "trace_steps": [],
+    }
+
+    result = validate_investigation_plan(state)
+    queries = result["investigation_queries"]
+    plan = result["investigation_plan"]
+
+    # Only the first Kerberoasting query passes; second is duplicate in batch; third is duplicate from history
+    assert len(queries) == 1
+    assert queries[0]["query"] == "Active   Directory   Kerberoasting   techniques"
+    assert plan["rejected_count"] == 2
+    assert plan["security_rejected"] is False
+
+
+def test_plan_validation_flags_security_rejected_on_injection():
+    """Ensures plan validation flags security_rejected=True when malicious injection payloads are encountered."""
+    state: ThreatAnalysisState = {
+        "investigation_queries": [
+            {"query": "SELECT * FROM secrets UNION SELECT 1", "target": "ATTACK", "reason": "SQL injection attempt"},
+        ],
+        "investigation_history": [],
+        "investigation_plan": {},
+        "trace_steps": [],
+    }
+
+    result = validate_investigation_plan(state)
+    plan = result["investigation_plan"]
+
+    assert plan["is_valid"] is False
+    assert plan["security_rejected"] is True
+    assert plan["rejected_count"] == 1
+    assert len(result["investigation_queries"]) == 0
+

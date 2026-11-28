@@ -65,6 +65,7 @@ class InvestigationPlanSchema(BaseModel):
     rejected_count: int = Field(default=0, description="Count of rejected queries during validation")
     validated_count: int = Field(default=0, description="Count of approved queries during validation")
     rejections: List[Dict[str, Any]] = Field(default_factory=list, description="Audit log of rejected queries")
+    security_rejected: bool = Field(default=False, description="Whether plan was rejected due to malicious injection payloads")
 
 
 class InvestigationDecisionSchema(BaseModel):
