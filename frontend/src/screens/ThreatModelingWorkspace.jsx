@@ -457,155 +457,66 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                 <TraceStepper traceSteps={analysisResult.trace_steps || []} />
               </div>
 
-              {/* Agentic Investigation & Evidence Assessment Panel */}
-              {(analysisResult.investigation_decision || analysisResult.evidence_assessment) && (
-                <div className="card" style={{ borderLeft: '4px solid var(--accent-primary, #6366f1)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Compass size={18} color="var(--accent-primary, #6366f1)" />
-                      <h3 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
-                        Agentic Investigation & Evidence Assessment
-                      </h3>
-                      <span className="badge" style={{ backgroundColor: 'rgba(99, 102, 241, 0.1)', color: '#6366f1', border: '1px solid #6366f1' }}>
-                        Phase 1 Workflow
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      <span className="badge" style={{
-                        backgroundColor: analysisResult.investigation_decision === 'GENERATE_REPORT' ? 'rgba(16, 185, 129, 0.1)' :
-                                       analysisResult.investigation_decision === 'CONTINUE' ? 'rgba(59, 130, 246, 0.1)' :
-                                       analysisResult.investigation_decision === 'NEEDS_HUMAN_REVIEW' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(156, 163, 175, 0.1)',
-                        color: analysisResult.investigation_decision === 'GENERATE_REPORT' ? '#10b981' :
-                               analysisResult.investigation_decision === 'CONTINUE' ? '#3b82f6' :
-                               analysisResult.investigation_decision === 'NEEDS_HUMAN_REVIEW' ? '#ef4444' : '#9ca3af',
-                        fontWeight: '700'
-                      }}>
-                        Decision: {analysisResult.investigation_decision || 'GENERATE_REPORT'}
-                      </span>
-                      <span className="badge badge-demo">
-                        Cycles: {analysisResult.investigation_iteration || 0} / 2
-                      </span>
-                      {analysisResult.evidence_assessment?.evidence_status && (
-                        <span className="badge badge-covered">
-                          Evidence: {analysisResult.evidence_assessment.evidence_status}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Assessment Summary */}
-                  {analysisResult.evidence_assessment?.assessment_reason && (
-                    <div style={{ fontSize: '12.5px', color: 'var(--text-main)', marginBottom: '12px', padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)' }}>
-                      <strong>Assessment Rationale:</strong> {analysisResult.evidence_assessment.assessment_reason}
-                    </div>
-                  )}
-
-                  {/* Evidence Gaps Identified */}
-                  {analysisResult.evidence_gaps && analysisResult.evidence_gaps.length > 0 && (
-                    <div style={{ marginBottom: '12px' }}>
-                      <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>
-                        Identified Evidence Gaps ({analysisResult.evidence_gaps.length})
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '8px' }}>
-                        {analysisResult.evidence_gaps.map((gap, gIdx) => (
-                          <div key={gIdx} style={{ padding: '8px 10px', borderRadius: '6px', backgroundColor: 'rgba(245, 158, 11, 0.05)', border: '1px solid rgba(245, 158, 11, 0.25)', fontSize: '11.5px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-                              <span style={{ fontWeight: '700', color: 'var(--text-main)' }}>{gap.gap}</span>
-                              <span style={{ fontSize: '10px', padding: '2px 6px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#d97706', fontWeight: '600' }}>
-                                {gap.category}
-                              </span>
-                            </div>
-                            <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>{gap.reason}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Targeted Investigation Queries & Plan */}
-                  {analysisResult.investigation_queries && analysisResult.investigation_queries.length > 0 && (
-                    <div style={{ marginBottom: '12px' }}>
-                      <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>
-                        Targeted Investigation Queries Formulated ({analysisResult.investigation_queries.length})
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        {analysisResult.investigation_queries.map((q, qIdx) => (
-                          <div key={qIdx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                              <Search size={13} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                              <span style={{ fontFamily: 'monospace', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {q.query}
-                              </span>
-                            </div>
-                            <span style={{ fontSize: '10px', fontWeight: '700', padding: '2px 6px', borderRadius: '4px', backgroundColor: q.target === 'D3FEND' ? 'rgba(99, 102, 241, 0.15)' : 'rgba(16, 185, 129, 0.15)', color: q.target === 'D3FEND' ? '#6366f1' : '#10b981', flexShrink: 0, marginLeft: '8px' }}>
-                              {q.target}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Supported Findings */}
-                  {analysisResult.evidence_assessment?.supported_findings && analysisResult.evidence_assessment.supported_findings.length > 0 && (
-                    <div style={{ marginBottom: '10px' }}>
-                      <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>
-                        Corroborated Knowledge Findings ({analysisResult.evidence_assessment.supported_findings.length})
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                        {analysisResult.evidence_assessment.supported_findings.map((f, fIdx) => (
-                          <span key={fIdx} style={{ fontSize: '11px', padding: '4px 8px', borderRadius: '4px', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: 'var(--text-main)', border: '1px solid rgba(16, 185, 129, 0.25)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                            <CheckCircle2 size={12} color="#10b981" />
-                            {f}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Scope Note */}
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', borderTop: '1px solid var(--border-color)', paddingTop: '8px', marginTop: '6px' }}>
-                    <strong>Note:</strong> Phase 1 agentic workflow searches MITRE ATT&CK &amp; D3FEND knowledge repositories. Endpoint telemetry and SIEM/EDR connectors are scheduled for Phase 2.
-                  </div>
-                </div>
-              )}
-
-              {/* Agentic Investigation Workflow Card (Phase 1) */}
-              {(analysisResult.evidence_assessment || (analysisResult.investigation_history && analysisResult.investigation_history.length > 0)) && (
-                <div className="card" style={{ border: '1px solid var(--accent-primary)', boxShadow: 'var(--shadow-sm)' }}>
+              {/* Agentic Investigation & Evidence Assessment Panel (Phase 1) */}
+              {(analysisResult.investigation_decision || analysisResult.evidence_assessment || (analysisResult.investigation_history && analysisResult.investigation_history.length > 0)) && (
+                <div className="card" style={{ border: '1px solid var(--accent-primary, #6366f1)', borderLeft: '4px solid var(--accent-primary, #6366f1)', boxShadow: 'var(--shadow-sm)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Compass size={18} color="var(--accent-primary)" />
+                      <Compass size={18} color="var(--accent-primary, #6366f1)" />
                       <span style={{ fontSize: '15px', fontWeight: '800', color: 'var(--text-main)' }}>
-                        Agentic Investigation & Evidence Assessment
+                        Agentic Investigation &amp; Evidence Assessment
                       </span>
                       <span className="badge badge-demo">PHASE 1 ITERATIVE RAG</span>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span className={`badge ${
                         analysisResult.investigation_decision === 'GENERATE_REPORT'
                           ? 'badge-covered'
                           : analysisResult.investigation_decision === 'CONTINUE'
                           ? 'badge-demo'
-                          : 'badge-exposed'
-                      }`}>
-                        DECISION: {analysisResult.investigation_decision || 'GENERATE_REPORT'}
+                          : analysisResult.investigation_decision === 'NEEDS_HUMAN_REVIEW'
+                          ? 'badge-exposed'
+                          : ''
+                      }`} style={!analysisResult.investigation_decision ? { backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', color: 'var(--text-muted)' } : {}}>
+                        DECISION: {analysisResult.investigation_decision || 'NOT EVALUATED'}
                       </span>
-                      <span className="badge badge-covered">
+                      <span className="badge badge-demo">
                         CYCLES: {analysisResult.investigation_iteration || 0} / 2
                       </span>
-                      <span className="badge" style={{ backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)' }}>
-                        EVIDENCE: {analysisResult.evidence_assessment?.evidence_status || 'SUFFICIENT'}
+                      <span className={`badge ${
+                        analysisResult.evidence_assessment?.evidence_status === 'SUFFICIENT'
+                          ? 'badge-covered'
+                          : analysisResult.evidence_assessment?.evidence_status === 'PARTIAL'
+                          ? 'badge-demo'
+                          : analysisResult.evidence_assessment?.evidence_status === 'CONFLICTING'
+                          ? 'badge-exposed'
+                          : ''
+                      }`} style={!analysisResult.evidence_assessment?.evidence_status ? { backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', color: 'var(--text-muted)' } : {}}>
+                        EVIDENCE: {analysisResult.evidence_assessment?.evidence_status || 'PENDING'}
                       </span>
                     </div>
                   </div>
 
-                  {/* Assessment Summary */}
-                  {analysisResult.evidence_assessment && (
-                    <div style={{ backgroundColor: 'var(--bg-surface-alt)', padding: '12px 14px', borderRadius: '6px', fontSize: '12.5px', marginBottom: '14px', border: '1px solid var(--border-color)' }}>
+                  {/* Assessment Rationale */}
+                  {analysisResult.evidence_assessment?.assessment_reason && (
+                    <div style={{ backgroundColor: 'var(--bg-surface-alt)', padding: '10px 12px', borderRadius: '6px', fontSize: '12.5px', marginBottom: '14px', border: '1px solid var(--border-color)' }}>
                       <strong>Assessment Rationale:</strong> {analysisResult.evidence_assessment.assessment_reason}
+                    </div>
+                  )}
+
+                  {/* Conflicting Evidence Alert */}
+                  {analysisResult.evidence_assessment?.conflicting_evidence && analysisResult.evidence_assessment.conflicting_evidence.length > 0 && (
+                    <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.3)', marginBottom: '14px', fontSize: '12px' }}>
+                      <div style={{ fontWeight: '700', color: '#ef4444', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <AlertTriangle size={14} />
+                        <span>Conflicting Evidence Detected ({analysisResult.evidence_assessment.conflicting_evidence.length})</span>
+                      </div>
+                      <ul style={{ margin: 0, paddingLeft: '18px', color: 'var(--text-main)' }}>
+                        {analysisResult.evidence_assessment.conflicting_evidence.map((conflict, cIdx) => (
+                          <li key={cIdx}>{conflict}</li>
+                        ))}
+                      </ul>
                     </div>
                   )}
 
@@ -618,11 +529,15 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                         <span>Supported Findings ({analysisResult.evidence_assessment?.supported_findings?.length || 0})</span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        {analysisResult.evidence_assessment?.supported_findings?.map((item, idx) => (
-                          <div key={idx} style={{ fontSize: '11.5px', color: 'var(--text-main)', paddingLeft: '8px', borderLeft: '2px solid var(--accent-success)' }}>
-                            {item}
-                          </div>
-                        )) || <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>None identified</span>}
+                        {analysisResult.evidence_assessment?.supported_findings && analysisResult.evidence_assessment.supported_findings.length > 0 ? (
+                          analysisResult.evidence_assessment.supported_findings.map((item, idx) => (
+                            <div key={idx} style={{ fontSize: '11.5px', color: 'var(--text-main)', paddingLeft: '8px', borderLeft: '2px solid var(--accent-success)' }}>
+                              {item}
+                            </div>
+                          ))
+                        ) : (
+                          <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>None identified</span>
+                        )}
                       </div>
                     </div>
 
@@ -649,43 +564,82 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                     </div>
                   </div>
 
-                  {/* Investigation History / Executed Queries Timeline */}
-                  {analysisResult.investigation_history && analysisResult.investigation_history.length > 0 && (
-                    <div style={{ marginTop: '10px' }}>
-                      <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-main)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Search size={14} color="var(--accent-primary)" />
-                        <span>Targeted Investigation Iteration History ({analysisResult.investigation_history.length} cycles executed)</span>
+                  {/* Planned / Executed Queries for Current Cycle */}
+                  {analysisResult.investigation_queries && analysisResult.investigation_queries.length > 0 && (
+                    <div style={{ marginBottom: '14px' }}>
+                      <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>
+                        Targeted Investigation Queries ({analysisResult.investigation_queries.length})
                       </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        {analysisResult.investigation_history.map((hist, idx) => (
-                          <div key={idx} style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                              <span style={{ fontWeight: '700', color: 'var(--accent-primary)' }}>Cycle {hist.iteration || idx + 1}</span>
-                              <span style={{ color: 'var(--text-muted)', fontSize: '10.5px' }}>
-                                +{hist.new_candidates_added || 0} ATT&CK • +{hist.new_d3fend_added || 0} D3FEND • {hist.duration_ms || 0}ms
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {analysisResult.investigation_queries.map((q, qIdx) => (
+                          <div key={qIdx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                              <Search size={13} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                              <span style={{ fontFamily: 'monospace', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {q.query}
                               </span>
                             </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                              {hist.queries?.map((q, qIdx) => (
-                                <div key={qIdx} style={{ fontSize: '11px', color: 'var(--text-main)' }}>
-                                  <span className="badge badge-demo" style={{ marginRight: '6px', fontSize: '9px' }}>{q.target}</span>
-                                  <code>{q.query}</code>
-                                  <span style={{ color: 'var(--text-muted)', marginLeft: '6px' }}>({q.reason})</span>
-                                </div>
-                              ))}
-                            </div>
+                            <span style={{ fontSize: '10px', fontWeight: '700', padding: '2px 6px', borderRadius: '4px', backgroundColor: q.target === 'D3FEND' ? 'rgba(99, 102, 241, 0.15)' : 'rgba(16, 185, 129, 0.15)', color: q.target === 'D3FEND' ? '#6366f1' : '#10b981', flexShrink: 0, marginLeft: '8px' }}>
+                              {q.target}
+                            </span>
                           </div>
                         ))}
                       </div>
                     </div>
                   )}
 
-                  {/* Phase 1 Knowledge Retrieval Disclaimer */}
-                  <div style={{ marginTop: '12px', padding: '8px 12px', borderRadius: '4px', backgroundColor: 'var(--bg-surface)', border: '1px dashed var(--border-color)', fontSize: '11px', color: 'var(--text-muted)' }}>
-                    ℹ️ <strong>Phase 1 Scope Note:</strong> This investigation workflow iteratively retrieves verified knowledge from MITRE ATT&CK & D3FEND catalogs. It does not ingest live endpoint telemetry or interface with EDR/SIEM platforms.
+                  {/* Investigation History / Executed Cycles Timeline */}
+                  {analysisResult.investigation_history && analysisResult.investigation_history.length > 0 && (
+                    <div style={{ marginTop: '10px' }}>
+                      <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-main)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Search size={14} color="var(--accent-primary)" />
+                        <span>Targeted Investigation History ({analysisResult.investigation_history.length} cycle{analysisResult.investigation_history.length !== 1 ? 's' : ''} executed)</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {analysisResult.investigation_history.map((hist, idx) => {
+                          const newAttCount = hist.new_attack_candidates_count ?? hist.new_candidates_added ?? 0;
+                          const newD3fCount = hist.new_d3fend_count ?? hist.new_d3fend_added ?? 0;
+                          const queriesList = hist.queries_executed || hist.queries || [];
+
+                          return (
+                            <div key={idx} style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '4px' }}>
+                                <span style={{ fontWeight: '700', color: 'var(--accent-primary)' }}>
+                                  Cycle {hist.iteration || idx + 1} ({hist.decision || 'CONTINUE'})
+                                </span>
+                                <span style={{ color: 'var(--text-muted)', fontSize: '10.5px' }}>
+                                  +{newAttCount} ATT&amp;CK • +{newD3fCount} D3FEND • {hist.duration_ms || 0}ms
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                {queriesList.map((q, qIdx) => {
+                                  const queryText = typeof q === 'string' ? q : q?.query;
+                                  const targetTag = typeof q === 'object' && q?.target ? q.target : 'QUERY';
+                                  const reasonText = typeof q === 'object' && q?.reason ? q.reason : null;
+
+                                  return (
+                                    <div key={qIdx} style={{ fontSize: '11px', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                      <span className="badge badge-demo" style={{ fontSize: '9px', padding: '1px 5px' }}>{targetTag}</span>
+                                      <code>{queryText}</code>
+                                      {reasonText && <span style={{ color: 'var(--text-muted)', fontSize: '10.5px' }}>({reasonText})</span>}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Phase 1 Scope Note */}
+                  <div style={{ marginTop: '14px', padding: '8px 12px', borderRadius: '4px', backgroundColor: 'var(--bg-surface)', border: '1px dashed var(--border-color)', fontSize: '11px', color: 'var(--text-muted)' }}>
+                    ℹ️ <strong>Phase 1 Scope Note:</strong> This investigation workflow iteratively queries static MITRE ATT&amp;CK &amp; D3FEND knowledge repositories. It does not ingest live endpoint telemetry or interface with EDR/SIEM platforms.
                   </div>
                 </div>
               )}
+
 
               {/* Executive Brief Header Card */}
               <div className="card">

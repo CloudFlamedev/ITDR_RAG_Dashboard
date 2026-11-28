@@ -203,7 +203,13 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
         combined_suspicious = sorted(list(set(state.get("suspicious_document_ids", []) + res["suspicious_document_ids"])))
         prior_status = state.get("retrieved_context_security_status")
         final_status = res["status"]
-        if combined_quarantined and final_status == "CLEAN":
+        # Earlier trusted context must never override a security block
+        if prior_status == "BLOCKED" or res["status"] == "BLOCKED":
+            final_status = "BLOCKED"
+            if settings.guardrails_enforce:
+                trusted_cands = []
+                trusted_d3f = []
+        elif combined_quarantined and final_status == "CLEAN":
             final_status = "SANITIZED"
         elif prior_status in ["SANITIZED", "UNTRUSTED_CONTENT_DETECTED"] and final_status == "CLEAN":
             final_status = prior_status

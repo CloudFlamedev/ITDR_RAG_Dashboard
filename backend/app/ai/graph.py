@@ -97,6 +97,36 @@ def route_after_investigation_decision(state: ThreatAnalysisState) -> str:
         return "handle_insufficient_evidence_or_model_error"
 
 
+def route_after_investigation_validation(state: ThreatAnalysisState) -> str:
+    """
+    Route 4b: Guardrail/Validation Edge after plan validation.
+    Enforces that empty or rejected investigation plans cannot enter retrieval execution.
+    - If valid queries exist, proceeds to execute_investigation.
+    - If no valid queries exist:
+      - If candidate techniques already exist, proceeds directly to build_grounded_prompt.
+      - If no candidate techniques exist, proceeds to handle_insufficient_evidence_or_model_error.
+    """
+    plan = state.get("investigation_plan") or {}
+    queries = state.get("investigation_queries") or plan.get("investigation_queries") or []
+    if queries:
+        return "execute_investigation"
+
+    candidates = state.get("candidate_techniques", [])
+    if candidates:
+        logger.info(
+            f"Advisory {state.get('report_id')}: Plan validation produced 0 valid queries. "
+            "Proceeding to report generation with existing candidate evidence."
+        )
+        return "build_grounded_prompt"
+    else:
+        logger.info(
+            f"Advisory {state.get('report_id')}: Plan validation produced 0 valid queries and no candidates exist. "
+            "Proceeding to insufficient evidence brief."
+        )
+        return "handle_insufficient_evidence_or_model_error"
+
+
+
 def route_after_output_safety(state: ThreatAnalysisState) -> str:
     """
     Route 5: Guardrail Edge validating generated report safety, prompt leakage, and false claims.
@@ -208,9 +238,17 @@ def create_threat_analysis_graph():
         }
     )
 
-    # Investigation Loop Cycle: plan -> validate -> execute -> screen context (re-entry)
+    # Investigation Loop Cycle: plan -> validate -> (execute OR exit) -> screen context (re-entry)
     workflow.add_edge("plan_investigation", "validate_investigation_plan")
-    workflow.add_edge("validate_investigation_plan", "execute_investigation")
+    workflow.add_conditional_edges(
+        "validate_investigation_plan",
+        route_after_investigation_validation,
+        {
+            "execute_investigation": "execute_investigation",
+            "build_grounded_prompt": "build_grounded_prompt",
+            "handle_insufficient_evidence_or_model_error": "handle_insufficient_evidence_or_model_error",
+        }
+    )
     workflow.add_edge("execute_investigation", "screen_retrieved_context")
 
     # Report Synthesis and Output Validation Pipeline

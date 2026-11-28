@@ -57,14 +57,14 @@ The agent produces a typed `EvidenceAssessmentSchema`:
       "reason": "The advisory narrative describes persistence activity, but no retrieved candidate covers this tactic."
     },
     {
-      "gap": "Defensive countermeasures missing",
+      "gap": "D3FEND defensive countermeasures missing",
       "category": "countermeasures",
       "reason": "Identified ATT&CK techniques lack mapped defensive countermeasure recommendations."
     }
   ],
   "supported_findings": [
-    "Technique T1078 - Valid Accounts supported with confidence 0.95.",
-    "Technique T1003.001 - OS Credential Dumping: LSASS Memory supported with confidence 0.92."
+    "Technique T1078 - Valid Accounts (Initial Access) identified as relevant MITRE knowledge reference (relevance: 0.95, 1 source).",
+    "Technique T1003.001 - OS Credential Dumping: LSASS Memory (Credential Access) identified as relevant MITRE knowledge reference (relevance: 0.92, 1 source)."
   ],
   "conflicting_evidence": [],
   "assessment_reason": "Current context partially supports observed threat activity; 2 evidence gaps identified."
@@ -80,7 +80,7 @@ When evidence gaps are identified, the **Investigation Planning Agent** translat
   - `ATTACK`: Semantic technique search over MITRE ATT&CK enterprise techniques.
   - `D3FEND`: Defensive countermeasure mapping and semantic search over MITRE D3FEND.
 - **Context Augmentation**: Formulates specific queries combining the missing tactic category with key narrative indicators (e.g. target hosts, accounts).
-- **Safety Boundaries**: The planner **never** generates executable commands, SQL queries, arbitrary URLs, or external OSINT searches.
+- **Safety Boundaries**: The planner **never** generates executable commands, SQL queries, arbitrary URLs, file paths, or external OSINT searches.
 - **Deterministic Fallback**: Contains rule-based query synthesis so offline tests and CI/CD pipelines run without external LLM dependencies.
 
 Example generated plan:
@@ -107,12 +107,14 @@ Example generated plan:
 
 ## 5. Investigation Plan Validation (`validate_investigation_plan`)
 
-Before any follow-up query is executed, it passes through a dedicated security and quality gate:
-1. **Target Constraint**: Target must be strictly `"ATTACK"` or `"D3FEND"`. Any other target is dropped.
-2. **Query Length Bounds**: Must be between 3 and 300 characters.
-3. **Command & Injection Defense**: Queries containing SQL keywords (`SELECT`, `UNION`, `DROP`), shell utilities (`bash`, `curl`, `rm -rf`), script execution tags, or URLs are rejected.
-4. **Deduplication**: Queries identical to searches already executed in previous cycles or duplicates within the current plan are pruned.
-5. **Volume Cap**: Maximum of **5 queries per cycle**. Any excess queries are safely dropped.
+Before any follow-up query is executed, it passes through a dedicated security, quality, and routing gate:
+1. **Strict Pydantic Validation**: Every query object is validated using `InvestigationQuerySchema`.
+2. **Target Constraint**: Target must be strictly `"ATTACK"` or `"D3FEND"`. Any other target is dropped.
+3. **Query Length Bounds**: Must be between 3 and 300 characters.
+4. **Command & Injection Defense**: Queries containing SQL keywords (`SELECT`, `UNION`, `DROP`, `DELETE`), shell utilities (`bash`, `curl`, `rm -rf`, `nc -e`), script execution tags, file traversal (`../`, `/etc/`, `file://`), or URLs are rejected.
+5. **Deduplication**: Queries identical to searches already executed in previous cycles or duplicates within the current plan are pruned.
+6. **Volume Cap**: Maximum of **5 queries per cycle**. Any excess queries are safely dropped.
+7. **Empty/Rejected Plan Gate**: If plan validation produces 0 approved queries, the workflow **cannot** enter retrieval execution. It transitions directly to report generation (if candidate techniques already exist) or to the insufficient evidence brief.
 
 ---
 
@@ -121,15 +123,16 @@ Before any follow-up query is executed, it passes through a dedicated security a
 The **Targeted Retrieval Execution** component reuses existing `RetrievalService` and `VectorStoreService` infrastructure:
 - **Provenance Preservation**: Preserves source chunk IDs, MITRE URLs, and excerpt citations.
 - **Technique Deduplication**: Discovered candidates are matched by `technique_id`. If an existing technique is retrieved with a higher similarity score, the score and evidence snippets are merged rather than creating duplicate entries.
+- **Safe Exception Handling**: Retrieval errors or timeouts are caught and logged; existing candidates are preserved without crashing the graph.
 - **Coverage Re-Mapping**: Updates internal detection rule mappings (`coverage_records`) for newly discovered techniques.
-- **Iteration Tracking**: Increments `investigation_iteration` and appends an audit record to `investigation_history`.
-- **Context Screening Hand-Off**: Outputs directly into `screen_retrieved_context`, ensuring that any new evidence passes through indirect prompt injection guardrails before reassessment.
+- **Iteration Tracking**: Increments `investigation_iteration` (strictly capped at 2) and appends a canonical audit record to `investigation_history`.
+- **Context Screening Hand-Off**: Outputs directly into `screen_retrieved_context`, ensuring that any new evidence passes through indirect prompt injection guardrails before reassessment. Earlier trusted context never overrides a security block.
 
 ---
 
 ## 7. Investigation Decision Component (`decide_investigation`)
 
-Evaluates the latest evidence assessment and iteration counters to determine the next transition:
+Evaluates the latest evidence assessment, gap criticality, and iteration counters to determine the next transition:
 
 | Decision | Condition | Next Node |
 | :--- | :--- | :--- |
@@ -144,7 +147,7 @@ Evaluates the latest evidence assessment and iteration counters to determine the
 
 To guarantee deterministic completion and avoid infinite loops or unbounded API usage:
 - **Maximum Cycles**: `max_investigation_iterations = 2`.
-- Initial retrieval is **Cycle 0**.
+- Initial retrieval is **Cycle 0** (baseline, does not count as an additional cycle).
 - The agent may execute at most **two follow-up investigation cycles** (Cycle 1 and Cycle 2).
 - Upon completing Cycle 2, `decide_investigation` is mathematically barred from selecting `CONTINUE`; it must transition to `GENERATE_REPORT` (documenting remaining uncertainties in the report) or `STOP`.
 
@@ -165,11 +168,11 @@ Investigation Decision ────► [CONTINUE]            │
          │                        │                │
          │                        ▼                │
          │               Plan Validation Gate      │
-         │                        │                │
-         │                        ▼                │
-         │                Targeted Retrieval       │
-         │                        │                │
-         │                        ▼                │
+         │                   │          │          │
+         │       [Approved]  ▼          ▼ [Empty/Rejected]
+         │          Targeted Retrieval  Report Gen / Insufficient Brief
+         │                   │
+         │                   ▼
          │             Context Screening (Guardrail)
          │
          ├─────────────────► [GENERATE_REPORT] ──► Prompt Builder ──► Report Synthesis
@@ -178,6 +181,7 @@ Investigation Decision ────► [CONTINUE]            │
          │
          └─────────────────► [STOP] ──► Insufficient Evidence Handler
 ```
+
 
 ---
 
@@ -243,7 +247,10 @@ flowchart TD
     Edge4 -->|STOP (Benign / Empty)| Node19
 
     Node11 --> Node12[12. validate_investigation_plan]
-    Node12 --> Node13[13. execute_investigation]
+    Node12 --> Edge4b{Plan Valid?}
+    Edge4b -->|Approved Queries| Node13[13. execute_investigation]
+    Edge4b -->|Rejected / Empty (With Candidates)| Node14
+    Edge4b -->|Rejected / Empty (No Candidates)| Node19
     Node13 --> Node8
 
     Node14 --> Node15[15. generate_structured_report]

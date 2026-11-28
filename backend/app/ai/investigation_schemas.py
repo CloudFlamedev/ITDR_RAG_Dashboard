@@ -62,6 +62,9 @@ class InvestigationPlanSchema(BaseModel):
     cycle_number: int = Field(default=1, description="Alias for iteration")
     is_valid: bool = Field(default=True, description="Whether plan contains valid executable queries")
     validated: bool = Field(default=True, description="Whether plan was validated")
+    rejected_count: int = Field(default=0, description="Count of rejected queries during validation")
+    validated_count: int = Field(default=0, description="Count of approved queries during validation")
+    rejections: List[Dict[str, Any]] = Field(default_factory=list, description="Audit log of rejected queries")
 
 
 class InvestigationDecisionSchema(BaseModel):
@@ -80,12 +83,17 @@ class InvestigationHistoryItemSchema(BaseModel):
     """Historical audit record for an executed investigation cycle."""
     iteration: int
     decision: str
-    queries_executed: List[str]
-    new_attack_candidates_count: int = 0
-    new_d3fend_count: int = 0
+    queries_executed: List[str] = Field(default_factory=list)
+    new_attack_candidates_count: int = Field(default=0)
+    new_d3fend_count: int = Field(default=0)
     evidence_status_before: str = "UNKNOWN"
     evidence_status_after: str = "UNKNOWN"
     duration_ms: float = 0.0
+
+    # Bidirectional canonical aliases for UI/API telemetry consistency
+    queries: Optional[List[Dict[str, Any]]] = None
+    new_candidates_added: Optional[int] = None
+    new_d3fend_added: Optional[int] = None
 
 
 # Type aliases for flexible imports
@@ -94,3 +102,4 @@ InvestigationQuery = InvestigationQuerySchema
 InvestigationPlan = InvestigationPlanSchema
 InvestigationDecision = InvestigationDecisionSchema
 InvestigationHistoryItem = InvestigationHistoryItemSchema
+
