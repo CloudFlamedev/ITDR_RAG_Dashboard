@@ -20,6 +20,10 @@ import {
   FileCode,
   Search,
   Compass,
+  Activity,
+  Server,
+  Clock,
+  Database,
 } from 'lucide-react';
 
 export const ThreatModelingWorkspace = () => {
@@ -38,6 +42,8 @@ export const ThreatModelingWorkspace = () => {
   );
   const [samples, setSamples] = useState([]);
   const [selectedSampleId, setSelectedSampleId] = useState(null);
+  const [mockScenarios, setMockScenarios] = useState([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState(null);
 
   // Step 2: Options
   const [includeD3fend, setIncludeD3fend] = useState(true);
@@ -48,14 +54,31 @@ export const ThreatModelingWorkspace = () => {
   const [analysisResult, setAnalysisResult] = useState(null);
   const [analysisError, setAnalysisError] = useState(null);
 
-  // Load samples
+  // Load samples and mock scenarios
   useEffect(() => {
     apiClient.getThreatSamples().then((data) => setSamples(data)).catch((err) => console.error(err));
+    apiClient.getMockScenarios().then((data) => setMockScenarios(data)).catch((err) => console.error(err));
   }, []);
 
   const handleSelectSample = (sample) => {
     setSelectedSampleId(sample.id);
+    setSelectedScenarioId(null);
     setAdvisoryText(sample.text);
+  };
+
+  const handleSelectScenario = async (scen) => {
+    setSelectedScenarioId(scen.scenario_id);
+    setSelectedSampleId(null);
+    try {
+      const full = await apiClient.getMockScenario(scen.scenario_id);
+      if (full?.narrative) {
+        setAdvisoryText(full.narrative);
+      } else {
+        setAdvisoryText(scen.description);
+      }
+    } catch {
+      setAdvisoryText(scen.description);
+    }
   };
 
   const handleStartAnalysis = async () => {
@@ -68,6 +91,7 @@ export const ThreatModelingWorkspace = () => {
       const res = await apiClient.analyzeThreat({
         advisory_text: advisoryText,
         sample_id: selectedSampleId,
+        selected_scenario_id: selectedScenarioId,
         client_restriction: clientRestriction,
         itdr_scope: itdrScope,
         view_mode: viewMode,
@@ -246,6 +270,55 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
               ))}
             </div>
           </div>
+
+          {/* Predefined Synthetic Attack Scenarios (Phase 2 Mock Telemetry) */}
+          {mockScenarios.length > 0 && (
+            <div className="card">
+              <div className="card-title">
+                <span>Synthetic Attack Scenarios (Pre-Configured Mock EDR &amp; SIEM)</span>
+                <span className="badge badge-demo" style={{ backgroundColor: 'rgba(59, 130, 246, 0.15)', color: '#3b82f6', border: '1px solid rgba(59, 130, 246, 0.3)' }}>
+                  SIMULATED TELEMETRY
+                </span>
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '10px' }}>
+                Select a scenario to populate observed enterprise telemetry including endpoint process executions, memory dumping, Kerberos tickets, and SIEM security alerts.
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+                {mockScenarios.map((scen) => (
+                  <button
+                    key={scen.scenario_id}
+                    type="button"
+                    onClick={() => handleSelectScenario(scen)}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '6px',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      backgroundColor: selectedScenarioId === scen.scenario_id ? 'var(--bg-surface-alt)' : 'var(--bg-surface)',
+                      border: `1.5px solid ${selectedScenarioId === scen.scenario_id ? '#3b82f6' : 'var(--border-color)'}`,
+                      boxShadow: 'var(--shadow-sm)',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                      <span style={{ fontWeight: '700', fontSize: '12.5px', color: 'var(--text-main)' }}>
+                        {scen.name}
+                      </span>
+                      <span className="badge" style={{ fontSize: '10px', textTransform: 'uppercase' }}>
+                        {scen.category}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                      {scen.description?.slice(0, 95)}...
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', fontSize: '10.5px', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+                      <span>{scen.edr_events_count} EDR events</span> • <span>{scen.siem_alerts_count} SIEM alerts</span> • <span>{scen.target_hosts?.join(', ')}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Narrative Input Box */}
           <div className="card">
@@ -576,19 +649,30 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                         Targeted Investigation Queries ({analysisResult.investigation_queries.length})
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        {analysisResult.investigation_queries.map((q, qIdx) => (
-                          <div key={qIdx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                              <Search size={13} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                              <span style={{ fontFamily: 'monospace', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {q.query}
+                        {analysisResult.investigation_queries.map((q, qIdx) => {
+                          const targetColor =
+                            q.target === 'D3FEND' ? '#6366f1' :
+                            q.target === 'EDR' ? '#f59e0b' :
+                            q.target === 'SIEM' ? '#ef4444' : '#10b981';
+                          const targetBg =
+                            q.target === 'D3FEND' ? 'rgba(99, 102, 241, 0.15)' :
+                            q.target === 'EDR' ? 'rgba(245, 158, 11, 0.15)' :
+                            q.target === 'SIEM' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)';
+
+                          return (
+                            <div key={qIdx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                <Search size={13} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                                <span style={{ fontFamily: 'monospace', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {q.query}
+                                </span>
+                              </div>
+                              <span style={{ fontSize: '10px', fontWeight: '700', padding: '2px 6px', borderRadius: '4px', backgroundColor: targetBg, color: targetColor, flexShrink: 0, marginLeft: '8px' }}>
+                                {q.target}
                               </span>
                             </div>
-                            <span style={{ fontSize: '10px', fontWeight: '700', padding: '2px 6px', borderRadius: '4px', backgroundColor: q.target === 'D3FEND' ? 'rgba(99, 102, 241, 0.15)' : 'rgba(16, 185, 129, 0.15)', color: q.target === 'D3FEND' ? '#6366f1' : '#10b981', flexShrink: 0, marginLeft: '8px' }}>
-                              {q.target}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -604,6 +688,8 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                         {analysisResult.investigation_history.map((hist, idx) => {
                           const newAttCount = hist.new_attack_candidates_count ?? hist.new_candidates_added ?? 0;
                           const newD3fCount = hist.new_d3fend_count ?? hist.new_d3fend_added ?? 0;
+                          const newEdrCount = hist.new_edr_events_count ?? 0;
+                          const newSiemCount = hist.new_siem_alerts_count ?? 0;
                           const queriesList = hist.queries_executed || hist.queries || [];
 
                           return (
@@ -613,7 +699,7 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                                   Cycle {hist.iteration || idx + 1} ({hist.decision || 'CONTINUE'})
                                 </span>
                                 <span style={{ color: 'var(--text-muted)', fontSize: '10.5px' }}>
-                                  +{newAttCount} ATT&amp;CK • +{newD3fCount} D3FEND • {hist.duration_ms || 0}ms
+                                  +{newAttCount} ATT&amp;CK • +{newD3fCount} D3FEND • +{newEdrCount} EDR • +{newSiemCount} SIEM • {hist.duration_ms || 0}ms
                                 </span>
                               </div>
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -621,10 +707,18 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                                   const queryText = typeof q === 'string' ? q : q?.query;
                                   const targetTag = typeof q === 'object' && q?.target ? q.target : 'QUERY';
                                   const reasonText = typeof q === 'object' && q?.reason ? q.reason : null;
+                                  const targetColor =
+                                    targetTag === 'D3FEND' ? '#6366f1' :
+                                    targetTag === 'EDR' ? '#f59e0b' :
+                                    targetTag === 'SIEM' ? '#ef4444' : '#10b981';
+                                  const targetBg =
+                                    targetTag === 'D3FEND' ? 'rgba(99, 102, 241, 0.15)' :
+                                    targetTag === 'EDR' ? 'rgba(245, 158, 11, 0.15)' :
+                                    targetTag === 'SIEM' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)';
 
                                   return (
                                     <div key={qIdx} style={{ fontSize: '11px', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                      <span className="badge badge-demo" style={{ fontSize: '9px', padding: '1px 5px' }}>{targetTag}</span>
+                                      <span className="badge" style={{ fontSize: '9px', padding: '1px 5px', backgroundColor: targetBg, color: targetColor }}>{targetTag}</span>
                                       <code>{queryText}</code>
                                       {reasonText && <span style={{ color: 'var(--text-muted)', fontSize: '10.5px' }}>({reasonText})</span>}
                                     </div>
@@ -638,10 +732,161 @@ ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_r
                     </div>
                   )}
 
-                  {/* Phase 1 Scope Note */}
+                  {/* Phase 2 Telemetry Scope Note */}
                   <div style={{ marginTop: '14px', padding: '8px 12px', borderRadius: '4px', backgroundColor: 'var(--bg-surface)', border: '1px dashed var(--border-color)', fontSize: '11px', color: 'var(--text-muted)' }}>
-                    ℹ️ <strong>Phase 1 Scope Note:</strong> This investigation workflow iteratively queries static MITRE ATT&amp;CK &amp; D3FEND knowledge repositories. It does not ingest live endpoint telemetry or interface with EDR/SIEM platforms.
+                    ℹ️ <strong>Phase 2 Telemetry Integration:</strong> The investigation planner autonomously formulates targeted queries against MITRE ATT&amp;CK, MITRE D3FEND, Mock EDR, and Mock SIEM systems. All enterprise event telemetry is strictly simulated (<code style={{ fontSize: '10px' }}>is_simulated: true</code>) and separated from static reference models.
                   </div>
+                </div>
+              )}
+
+              {/* Simulated Enterprise Security Telemetry Card (Phase 2) */}
+              {((analysisResult.mock_edr_events && analysisResult.mock_edr_events.length > 0) ||
+                (analysisResult.mock_siem_alerts && analysisResult.mock_siem_alerts.length > 0)) && (
+                <div className="card" style={{ border: '1px solid #3b82f6', borderLeft: '4px solid #3b82f6', boxShadow: 'var(--shadow-sm)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Activity size={18} color="#3b82f6" />
+                      <span style={{ fontSize: '15px', fontWeight: '800', color: 'var(--text-main)' }}>
+                        Simulated Security Telemetry &amp; Chronological Timeline
+                      </span>
+                      <span className="badge badge-demo" style={{ backgroundColor: 'rgba(59, 130, 246, 0.15)', color: '#3b82f6', border: '1px solid rgba(59, 130, 246, 0.3)' }}>
+                        SIMULATED TELEMETRY
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', fontSize: '12px' }}>
+                      <span className="badge badge-demo">{analysisResult.mock_edr_events?.length || 0} EDR Events</span>
+                      <span className="badge badge-demo">{analysisResult.mock_siem_alerts?.length || 0} SIEM Alerts</span>
+                    </div>
+                  </div>
+
+                  <div style={{ backgroundColor: 'rgba(59, 130, 246, 0.05)', padding: '10px 12px', borderRadius: '6px', fontSize: '12px', marginBottom: '14px', border: '1px solid rgba(59, 130, 246, 0.2)', color: 'var(--text-main)' }}>
+                    <strong>Telemetry vs. Reference Knowledge Notice:</strong> Endpoint telemetry (Mock EDR) and detection alerts (Mock SIEM) below represent simulated enterprise observations (<code style={{ fontSize: '10.5px' }}>is_simulated: true</code>). They corroborate threat behaviors without conflating observed runtime evidence with static MITRE reference taxonomy definitions.
+                  </div>
+
+                  {/* 2-Column: EDR Events & SIEM Alerts */}
+                  <div className="grid-cols-2" style={{ gap: '14px', marginBottom: '16px' }}>
+                    {/* EDR Events Column */}
+                    <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '13px', fontWeight: '700', color: '#f59e0b', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Server size={15} />
+                        <span>Mock EDR Endpoint Events ({analysisResult.mock_edr_events?.length || 0})</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '360px', overflowY: 'auto' }}>
+                        {analysisResult.mock_edr_events && analysisResult.mock_edr_events.length > 0 ? (
+                          analysisResult.mock_edr_events.map((ev, eIdx) => (
+                            <div key={eIdx} style={{ padding: '8px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                                <span style={{ fontWeight: '700', color: 'var(--accent-primary)', fontFamily: 'monospace' }}>
+                                  {ev.event_id}
+                                </span>
+                                <span className={`badge ${ev.severity === 'CRITICAL' || ev.severity === 'HIGH' ? 'badge-exposed' : 'badge-demo'}`} style={{ fontSize: '9.5px' }}>
+                                  {ev.severity || 'HIGH'}
+                                </span>
+                              </div>
+                              <div style={{ color: 'var(--text-main)', fontWeight: '600', marginBottom: '2px' }}>
+                                {ev.event_type} on <code>{ev.host}</code> by <code>{ev.user}</code>
+                              </div>
+                              <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'monospace', backgroundColor: 'var(--bg-surface-alt)', padding: '4px 6px', borderRadius: '4px', overflowWrap: 'break-word', marginBottom: '4px' }}>
+                                {ev.command_line || ev.process_name || 'Process telemetry'}
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                                <span>{ev.technique_id ? `ATT&CK: ${ev.technique_id}` : 'General Event'}</span>
+                                <span>{ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : ''}</span>
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>No EDR events retrieved for this query.</div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* SIEM Alerts Column */}
+                    <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '13px', fontWeight: '700', color: '#ef4444', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Activity size={15} />
+                        <span>Mock SIEM Security Alerts ({analysisResult.mock_siem_alerts?.length || 0})</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '360px', overflowY: 'auto' }}>
+                        {analysisResult.mock_siem_alerts && analysisResult.mock_siem_alerts.length > 0 ? (
+                          analysisResult.mock_siem_alerts.map((al, aIdx) => (
+                            <div key={aIdx} style={{ padding: '8px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-color)', fontSize: '11.5px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                                <span style={{ fontWeight: '700', color: 'var(--accent-primary)', fontFamily: 'monospace' }}>
+                                  {al.alert_id}
+                                </span>
+                                <span className={`badge ${al.severity === 'CRITICAL' || al.severity === 'HIGH' ? 'badge-exposed' : 'badge-demo'}`} style={{ fontSize: '9.5px' }}>
+                                  {al.severity}
+                                </span>
+                              </div>
+                              <div style={{ color: 'var(--text-main)', fontWeight: '600', marginBottom: '2px' }}>
+                                {al.alert_name}
+                              </div>
+                              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                                Category: <strong>{al.category}</strong> • Host: <code>{al.host}</code> • User: <code>{al.user}</code>
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                                <span>{al.technique_id ? `ATT&CK: ${al.technique_id}` : 'General Alert'}</span>
+                                <span>{al.timestamp ? new Date(al.timestamp).toLocaleTimeString() : ''}</span>
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>No SIEM alerts correlated for this query.</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Unified Chronological Timeline */}
+                  {(() => {
+                    const combined = [
+                      ...(analysisResult.mock_edr_events || []).map(e => ({ ...e, source_system: 'MOCK_EDR', type: 'EDR' })),
+                      ...(analysisResult.mock_siem_alerts || []).map(a => ({ ...a, source_system: 'MOCK_SIEM', type: 'SIEM' })),
+                    ].sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+
+                    if (combined.length === 0) return null;
+
+                    return (
+                      <div style={{ marginTop: '10px' }}>
+                        <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Clock size={14} color="#3b82f6" />
+                          <span>Unified Chronological Event Timeline ({combined.length} events)</span>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {combined.map((item, tIdx) => (
+                            <div key={tIdx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 12px', borderRadius: '4px', backgroundColor: 'var(--bg-surface-alt)', border: '1px solid var(--border-color)', fontSize: '11px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                <span style={{ fontFamily: 'monospace', color: 'var(--text-muted)', flexShrink: 0 }}>
+                                  {item.timestamp ? new Date(item.timestamp).toISOString().substring(11, 19) : '--:--:--'}
+                                </span>
+                                <span className="badge" style={{
+                                  fontSize: '9px',
+                                  padding: '1px 5px',
+                                  backgroundColor: item.type === 'EDR' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                                  color: item.type === 'EDR' ? '#f59e0b' : '#ef4444',
+                                  flexShrink: 0,
+                                }}>
+                                  {item.source_system}
+                                </span>
+                                <span style={{ fontWeight: '600', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {item.type === 'EDR' ? (item.command_line || item.process_name || item.event_type) : item.alert_name}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                                <span style={{ color: 'var(--text-muted)' }}>{item.host}</span>
+                                {item.technique_id && (
+                                  <span className="badge badge-demo" style={{ fontSize: '9.5px' }}>
+                                    {item.technique_id}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

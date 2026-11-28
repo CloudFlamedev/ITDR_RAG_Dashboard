@@ -144,6 +144,8 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
     start = time.perf_counter()
     raw_cands = state.get("candidate_techniques", [])
     raw_d3f = state.get("d3fend_countermeasures", [])
+    raw_edr = state.get("mock_edr_events", [])
+    raw_siem = state.get("mock_siem_alerts", [])
 
     if not settings.ITDR_GUARDRAILS_ENABLED:
         trace_step = {
@@ -163,12 +165,19 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
             "raw_retrieved_d3fend": raw_d3f,
             "trusted_candidate_techniques": raw_cands,
             "trusted_d3fend_countermeasures": raw_d3f,
+            "trusted_edr_events": raw_edr,
+            "trusted_siem_alerts": raw_siem,
             "trace_steps": state.get("trace_steps", []) + [trace_step],
         }
 
     try:
         guardrail_svc = _get_guardrail_service()
-        res = guardrail_svc.screen_retrieved_context(raw_cands, raw_d3f)
+        res = guardrail_svc.screen_retrieved_context(
+            raw_cands,
+            raw_d3f,
+            edr_events=raw_edr,
+            siem_alerts=raw_siem,
+        )
 
         review_reasons = list(state.get("review_reasons", []))
         if res.get("status") == "BLOCKED":
@@ -189,6 +198,8 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
                 "raw_candidates_count": len(raw_cands),
                 "trusted_candidates_count": len(res["trusted_candidates"]),
                 "trusted_d3fend_count": len(res["trusted_d3fend"]),
+                "trusted_edr_count": len(res.get("trusted_edr_events", [])),
+                "trusted_siem_count": len(res.get("trusted_siem_alerts", [])),
                 "sufficient_trusted_evidence": res["sufficient_trusted_evidence"],
             },
             "error": None,
@@ -216,17 +227,23 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
                 trusted_d3f = []
                 trusted_candidate_techniques = []
                 trusted_d3fend_countermeasures = []
+                trusted_edr = []
+                trusted_siem = []
             else:
                 trusted_cands = res["trusted_candidates"]
                 trusted_d3f = res["trusted_d3fend"]
                 trusted_candidate_techniques = res["trusted_candidates"]
                 trusted_d3fend_countermeasures = res["trusted_d3fend"]
+                trusted_edr = res.get("trusted_edr_events", [])
+                trusted_siem = res.get("trusted_siem_alerts", [])
         else:
             # Monitor mode: retain raw candidates for diagnostic telemetry
             trusted_cands = raw_cands
             trusted_d3f = raw_d3f
             trusted_candidate_techniques = res["trusted_candidates"]
             trusted_d3fend_countermeasures = res["trusted_d3fend"]
+            trusted_edr = res.get("trusted_edr_events", [])
+            trusted_siem = res.get("trusted_siem_alerts", [])
 
         return {
             "retrieved_context_security_status": final_status,
@@ -237,6 +254,8 @@ def screen_retrieved_context(state: ThreatAnalysisState) -> Dict[str, Any]:
             "raw_retrieved_d3fend": raw_d3f,
             "trusted_candidate_techniques": trusted_candidate_techniques,
             "trusted_d3fend_countermeasures": trusted_d3fend_countermeasures,
+            "trusted_edr_events": trusted_edr,
+            "trusted_siem_alerts": trusted_siem,
             "candidate_techniques": trusted_cands,
             "d3fend_countermeasures": trusted_d3f,
             "review_reasons": review_reasons,

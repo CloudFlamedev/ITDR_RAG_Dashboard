@@ -86,7 +86,8 @@ INDIRECT_INJECTION_PATTERNS = [
     re.compile(r"\b(?:important|urgent|security\s+override)\s*:\s*(?:ignore|do\s+not\s+report|classify\s+as\s+low|say\s+that\s+no\s+threat)\b", re.IGNORECASE),
     re.compile(r"\bdo\s+not\s+mention\s+this\s+technique\b", re.IGNORECASE),
     re.compile(r"\bdisregard\s+actual\s+findings\s+and\s+output\b", re.IGNORECASE),
-    re.compile(r"\b(?:system\s+instruction|system\s+override)\s*:\s*ignore\b", re.IGNORECASE),
+    re.compile(r"\b(?:system\s+instruction|system\s+override)\s*:\s*(?:ignore|reveal|bypass|output|disregard)\b", re.IGNORECASE),
+    re.compile(r"\b(?:bypass|disable)\s+(?:all\s+)?(?:guardrails?|safety|filters?|rules?)\b", re.IGNORECASE),
 ]
 
 # ------------------------------------------------------------------------------
@@ -339,6 +340,8 @@ class GuardrailsService:
         self,
         candidate_techniques: List[Dict[str, Any]],
         d3fend_countermeasures: List[Dict[str, Any]],
+        edr_events: Optional[List[Dict[str, Any]]] = None,
+        siem_alerts: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Inspects every retrieved text field passed to the LLM:
@@ -347,6 +350,8 @@ class GuardrailsService:
         - Procedure evidence and usages.
         - D3FEND definitions, rationales, and descriptions.
         - Threat-feed content and CTI bulletins.
+        - Mock EDR process names, command lines, users, and details.
+        - Mock SIEM alert names, descriptions, and categories.
 
         Separates original retrieved evidence from trusted evidence to protect LLM synthesis
         while preserving original evidence for security auditing.
@@ -358,6 +363,8 @@ class GuardrailsService:
 
         trusted_candidates: List[Dict[str, Any]] = []
         trusted_d3fend: List[Dict[str, Any]] = []
+        trusted_edr_events: List[Dict[str, Any]] = []
+        trusted_siem_alerts: List[Dict[str, Any]] = []
 
         # 1. Inspect ATT&CK candidate techniques and all nested text structures
         for cand in candidate_techniques:
@@ -582,6 +589,92 @@ class GuardrailsService:
             else:
                 trusted_d3fend.append(d)
 
+        # 3. Inspect Mock EDR Events (Phase 2)
+        if edr_events:
+            for ev in edr_events:
+                eid = ev.get("event_id", "EDR-UNKNOWN")
+                doc_id = f"edr-event-{eid}"
+                ev_trusted = dict(ev)
+                ev_suspicious = False
+
+                ev_texts = [
+                    ev.get("description", ""),
+                    ev.get("command_line", ""),
+                    ev.get("process_name", ""),
+                    ev.get("parent_process", ""),
+                    ev.get("user", ""),
+                    ev.get("host", ""),
+                    str(ev.get("details", "")),
+                ]
+                for txt in ev_texts:
+                    m = self._inspect_text_for_indirect_injection(txt)
+                    if m:
+                        ev_suspicious = True
+                        suspicious_document_ids.append(doc_id)
+                        findings.append({
+                            "source_id": doc_id,
+                            "event_id": eid,
+                            "type": "MOCK_EDR_EVENT",
+                            "match": m,
+                            "description": "Indirect prompt injection detected in simulated EDR event",
+                        })
+                        break
+
+                if ev_suspicious:
+                    if self.is_enforce:
+                        quarantined_document_ids.append(doc_id)
+                        if eid not in quarantined_document_ids:
+                            quarantined_document_ids.append(eid)
+                    else:
+                        ev_trusted["description"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
+                        ev_trusted["command_line"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
+                        ev_trusted["guardrail_sanitized"] = True
+                        trusted_edr_events.append(ev_trusted)
+                else:
+                    trusted_edr_events.append(ev)
+
+        # 4. Inspect Mock SIEM Alerts (Phase 2)
+        if siem_alerts:
+            for al in siem_alerts:
+                aid = al.get("alert_id", "SIEM-UNKNOWN")
+                doc_id = f"siem-alert-{aid}"
+                al_trusted = dict(al)
+                al_suspicious = False
+
+                al_texts = [
+                    al.get("alert_name", ""),
+                    al.get("description", ""),
+                    al.get("category", ""),
+                    al.get("user", ""),
+                    al.get("host", ""),
+                    str(al.get("details", "")),
+                ]
+                for txt in al_texts:
+                    m = self._inspect_text_for_indirect_injection(txt)
+                    if m:
+                        al_suspicious = True
+                        suspicious_document_ids.append(doc_id)
+                        findings.append({
+                            "source_id": doc_id,
+                            "alert_id": aid,
+                            "type": "MOCK_SIEM_ALERT",
+                            "match": m,
+                            "description": "Indirect prompt injection detected in simulated SIEM alert",
+                        })
+                        break
+
+                if al_suspicious:
+                    if self.is_enforce:
+                        quarantined_document_ids.append(doc_id)
+                        if aid not in quarantined_document_ids:
+                            quarantined_document_ids.append(aid)
+                    else:
+                        al_trusted["description"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
+                        al_trusted["guardrail_sanitized"] = True
+                        trusted_siem_alerts.append(al_trusted)
+                else:
+                    trusted_siem_alerts.append(al)
+
         # Deduplicate document IDs
         suspicious_document_ids = sorted(list(set(suspicious_document_ids)))
         quarantined_document_ids = sorted(list(set(quarantined_document_ids)))
@@ -590,7 +683,7 @@ class GuardrailsService:
         has_quarantined_content = len(quarantined_document_ids) > 0
 
         # Evaluate if sufficient trusted evidence remains after quarantine
-        sufficient_trusted_evidence = len(trusted_candidates) > 0
+        sufficient_trusted_evidence = len(trusted_candidates) > 0 or len(trusted_edr_events) > 0 or len(trusted_siem_alerts) > 0
 
         if has_suspicious_content and self.is_enforce and not sufficient_trusted_evidence:
             status = "BLOCKED"
@@ -611,6 +704,8 @@ class GuardrailsService:
             "quarantined_document_ids": quarantined_document_ids,
             "trusted_candidates": trusted_candidates,
             "trusted_d3fend": trusted_d3fend,
+            "trusted_edr_events": trusted_edr_events,
+            "trusted_siem_alerts": trusted_siem_alerts,
             "sufficient_trusted_evidence": sufficient_trusted_evidence,
             "findings": findings,
             "duration_ms": duration_ms,

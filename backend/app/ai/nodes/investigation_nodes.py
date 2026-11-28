@@ -15,6 +15,9 @@ from app.ai.investigation_schemas import (
     InvestigationHistoryItemSchema,
 )
 from app.services.retrieval_service import RetrievalService
+from app.services.mock_edr_service import MockEDRService
+from app.services.mock_siem_service import MockSIEMService
+from app.services.evidence_normalizer import EvidenceNormalizer
 from app.models.coverage import DetectionRuleTechnique, DetectionRule
 from app.db.session import SessionLocal
 from app.core.config import get_settings
@@ -60,7 +63,7 @@ DISALLOWED_QUERY_PATTERNS = [
     re.compile(r"\b(https?://|ftp://|file://|gopher://|ldap://)\b", re.IGNORECASE),
     re.compile(r"\b(rm\s+-rf|curl\s+|wget\s+|chmod\s+|bash\s+-c|sh\s+-c|nc\s+-e|powershell\s+|cat\s+/)\b", re.IGNORECASE),
     re.compile(r"(\.\./|\.\.\\|/etc/|/proc/|/dev/|windows/system32)", re.IGNORECASE),
-    re.compile(r"[;|<>&`$]", re.IGNORECASE),
+    re.compile(r"([;|<>`$]|&&)", re.IGNORECASE),
 ]
 
 # Common attack tactic categories to evaluate in narratives
@@ -104,6 +107,9 @@ def _assess_evidence_coverage_deterministic(
     coverage_records: List[Dict[str, Any]],
     include_d3fend: bool,
     insufficient_evidence_initial: bool,
+    edr_events: Optional[List[Dict[str, Any]]] = None,
+    siem_alerts: Optional[List[Dict[str, Any]]] = None,
+    selected_scenario_id: Optional[str] = None,
 ) -> EvidenceAssessmentSchema:
     """
     Deterministic analytical evaluation of evidence sufficiency, coverage gaps,
@@ -181,6 +187,34 @@ def _assess_evidence_coverage_deterministic(
         )
         valid_candidates.append(cand)
 
+    # 1b. Analyze simulated EDR endpoint events (Phase 2)
+    if edr_events:
+        for ev in edr_events:
+            eid = ev.get("event_id", "EDR-UNKNOWN")
+            host = ev.get("host", "UNKNOWN-HOST")
+            user = ev.get("user", "UNKNOWN-USER")
+            et = ev.get("event_type", "event")
+            cmd = ev.get("command_line") or ev.get("process_name") or "Observed execution"
+            tid = ev.get("technique_id")
+            tid_s = f" [Correlating ATT&CK: {tid}]" if tid else ""
+            supported_findings.append(
+                f"Simulated EDR {et} event {eid} observed on {host} by {user}{tid_s}: {cmd[:120]} (Source: MOCK_EDR, is_simulated=True)."
+            )
+
+    # 1c. Analyze simulated SIEM security alerts (Phase 2)
+    if siem_alerts:
+        for al in siem_alerts:
+            aid = al.get("alert_id", "SIEM-UNKNOWN")
+            aname = al.get("alert_name", "Security Alert")
+            cat = al.get("category", "detection")
+            host = al.get("host", "UNKNOWN-HOST")
+            user = al.get("user", "UNKNOWN-USER")
+            tid = al.get("technique_id")
+            tid_s = f" [Correlating ATT&CK: {tid}]" if tid else ""
+            supported_findings.append(
+                f"Simulated SIEM alert {aid} '{aname}' [{cat}] on {host} for user {user}{tid_s} (Source: MOCK_SIEM, is_simulated=True)."
+            )
+
     # 2. Check explicit technique indicators from advisory
     for explicit_id in sorted(explicit_attack_ids):
         if explicit_id not in retrieved_attack_ids:
@@ -243,6 +277,42 @@ def _assess_evidence_coverage_deterministic(
                         reason="Retrieved defensive countermeasures lack verifiable D3FEND taxonomy identifiers."
                     )
                 )
+
+    # 4b. Check simulated EDR and SIEM telemetry coverage (Phase 2)
+    has_hosts = bool(extracted_indicators.get("hosts"))
+    has_users = bool(extracted_indicators.get("users"))
+    is_scenario = bool(selected_scenario_id)
+
+    if has_hosts or has_users or is_scenario:
+        has_process_or_cred_intel = any(
+            kw in text_lower for kw in ["powershell", "cmd.exe", "lsass", "dump", "process", "execution", "script", "mimikatz", "rundll32", "psexec", "token"]
+        ) or any(
+            c.get("technique_id") in ["T1003.001", "T1003.006", "T1059.001", "T1021.002", "T1134", "T1543.003", "T1562.001"]
+            for c in valid_candidates
+        )
+        if has_process_or_cred_intel and not edr_events and (has_hosts or is_scenario):
+            evidence_gaps.append(
+                EvidenceGapSchema(
+                    gap="Missing endpoint execution evidence from EDR",
+                    category="endpoint_telemetry",
+                    reason="Advisory describes process execution, memory access, or script activity, but no simulated EDR events have been retrieved to corroborate activity.",
+                )
+            )
+
+        has_auth_or_lateral_intel = any(
+            kw in text_lower for kw in ["logon", "login", "authentication", "credential", "lateral", "ticket", "kerberos", "spraying", "travel", "mfa"]
+        ) or any(
+            c.get("technique_id") in ["T1078", "T1078.003", "T1078.004", "T1110.003", "T1558.003", "T1021.002"]
+            for c in valid_candidates
+        )
+        if has_auth_or_lateral_intel and not siem_alerts and (has_users or has_hosts or is_scenario):
+            evidence_gaps.append(
+                EvidenceGapSchema(
+                    gap="Missing correlation security alerts from SIEM",
+                    category="security_alert",
+                    reason="Advisory describes authentication anomalies, credential abuse, or lateral movement, but no simulated SIEM alerts have been correlated.",
+                )
+            )
 
     # 5. Check conflicting evidence (distinguished from missing evidence)
     is_cloud_only = ("azure" in text_lower or "okta" in text_lower or "aws" in text_lower) and not any(k in text_lower for k in ["domain controller", "active directory", "dc-", "on-prem", "hybrid"])
@@ -313,6 +383,9 @@ def evaluate_evidence_gaps(state: ThreatAnalysisState) -> Dict[str, Any]:
     include_d3fend = state.get("include_d3fend", True)
     insufficient_evidence_initial = state.get("insufficient_evidence", False)
 
+    edr_events = state.get("trusted_edr_events", state.get("mock_edr_events", []))
+    siem_alerts = state.get("trusted_siem_alerts", state.get("mock_siem_alerts", []))
+
     assessment = _assess_evidence_coverage_deterministic(
         advisory_text=advisory_text,
         extracted_indicators=extracted_indicators,
@@ -321,6 +394,16 @@ def evaluate_evidence_gaps(state: ThreatAnalysisState) -> Dict[str, Any]:
         coverage_records=coverage,
         include_d3fend=include_d3fend,
         insufficient_evidence_initial=insufficient_evidence_initial,
+        edr_events=edr_events,
+        siem_alerts=siem_alerts,
+        selected_scenario_id=state.get("selected_scenario_id"),
+    )
+
+    normalized_ev = EvidenceNormalizer.normalize_collection(
+        attack_candidates=candidates,
+        d3fend_countermeasures=d3fend,
+        edr_events=edr_events,
+        siem_alerts=siem_alerts,
     )
 
     assessment_dict = assessment.model_dump()
@@ -344,6 +427,7 @@ def evaluate_evidence_gaps(state: ThreatAnalysisState) -> Dict[str, Any]:
     return {
         "evidence_assessment": assessment_dict,
         "evidence_gaps": [g.model_dump() for g in assessment.evidence_gaps],
+        "normalized_evidence": [e.model_dump() for e in normalized_ev],
         "investigation_status": assessment.evidence_status,
         "trace_steps": state.get("trace_steps", []) + [trace_step],
     }
@@ -477,7 +561,10 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
     planned_queries: List[InvestigationQuerySchema] = []
 
     hosts = extracted_indicators.get("hosts", [])
+    users = extracted_indicators.get("users", [])
     target_env = "Active Directory" if any("dc-" in h.lower() for h in hosts) else "identity systems"
+    target_host = hosts[0] if hosts else None
+    target_user = users[0] if users else None
 
     for gap in evidence_gaps:
         category = gap.get("category", "")
@@ -494,6 +581,40 @@ def plan_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
                         query=q_text,
                         target="D3FEND",
                         reason=f"Address countermeasure gap: {gap_desc}",
+                    )
+                )
+                executed_queries.add(q_norm)
+        elif category == "endpoint_telemetry":
+            q_text = f"Endpoint telemetry for {target_host or 'workstations'} process execution"[:120].strip()
+            q_norm = " ".join(q_text.split()).lower()
+            filters = {"event_type": "process_execution"}
+            if target_host:
+                filters["host"] = target_host
+            if q_norm not in executed_queries:
+                planned_queries.append(
+                    InvestigationQuerySchema(
+                        query=q_text,
+                        target="EDR",
+                        reason=f"Retrieve endpoint telemetry: {gap_desc}",
+                        filters=filters,
+                    )
+                )
+                executed_queries.add(q_norm)
+        elif category == "security_alert":
+            q_text = f"SIEM security alerts for {target_user or 'identity accounts'} credential activity"[:120].strip()
+            q_norm = " ".join(q_text.split()).lower()
+            filters = {"severity": "HIGH,CRITICAL"}
+            if target_user:
+                filters["user"] = target_user
+            if target_host:
+                filters["host"] = target_host
+            if q_norm not in executed_queries:
+                planned_queries.append(
+                    InvestigationQuerySchema(
+                        query=q_text,
+                        target="SIEM",
+                        reason=f"Correlate SIEM alerts: {gap_desc}",
+                        filters=filters,
                     )
                 )
                 executed_queries.add(q_norm)
@@ -620,12 +741,12 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
         target = q_model.target.strip().upper()
         reason = q_model.reason.strip()
 
-        # 1. Allowed targets validation (strictly ATTACK or D3FEND)
-        if target not in ["ATTACK", "D3FEND"]:
+        # 1. Allowed targets validation (strictly ATTACK, D3FEND, EDR, or SIEM)
+        if target not in ["ATTACK", "D3FEND", "EDR", "SIEM"]:
             rejected_queries.append({
                 "query": query_str,
                 "target": target,
-                "reason": f"Disallowed target '{target}'. Allowed targets are strictly ATTACK or D3FEND.",
+                "reason": f"Disallowed target '{target}'. Allowed targets are strictly ATTACK, D3FEND, EDR, or SIEM.",
                 "category": "validation",
             })
             continue
@@ -637,6 +758,35 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
                 "target": target,
                 "reason": f"Query length {len(query_str)} out of bounds (3-300 characters).",
                 "category": "validation",
+            })
+            continue
+
+        # 2b. Filters validation
+        filters = getattr(q_model, "filters", None)
+        if filters is not None and not isinstance(filters, dict):
+            rejected_queries.append({
+                "query": query_str,
+                "target": target,
+                "reason": "Filters must be a valid dictionary of key-value pairs.",
+                "category": "validation",
+            })
+            continue
+
+        filters_dict = filters or {}
+        filter_violation = False
+        for fk, fv in filters_dict.items():
+            filter_check_str = f"{fk} {fv}"
+            if any(pat.search(filter_check_str) for pat in DISALLOWED_QUERY_PATTERNS):
+                filter_violation = True
+                break
+
+        if filter_violation:
+            security_rejected_flag = True
+            rejected_queries.append({
+                "query": query_str,
+                "target": target,
+                "reason": "Filter key or value contained disallowed execution, SQL, URL, or shell syntax.",
+                "category": "security_violation",
             })
             continue
 
@@ -688,6 +838,7 @@ def validate_investigation_plan(state: ThreatAnalysisState) -> Dict[str, Any]:
             "query": query_str,
             "target": target,
             "reason": reason,
+            "filters": filters_dict,
         })
 
     updated_plan = dict(plan)
@@ -741,6 +892,8 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
     queries = state.get("investigation_queries", [])
     current_candidates = list(state.get("candidate_techniques", []))
     current_d3fend = list(state.get("d3fend_countermeasures", []))
+    current_edr = list(state.get("mock_edr_events", []))
+    current_siem = list(state.get("mock_siem_alerts", []))
     max_iterations = state.get("max_investigation_iterations", 2)
     current_iteration = min(state.get("investigation_iteration", 0) + 1, max_iterations)
 
@@ -757,15 +910,21 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
         return {
             "candidate_techniques": current_candidates,
             "d3fend_countermeasures": current_d3fend,
+            "mock_edr_events": current_edr,
+            "mock_siem_alerts": current_siem,
             "investigation_iteration": state.get("investigation_iteration", 0),
             "trace_steps": state.get("trace_steps", []) + [trace_step],
         }
 
     existing_attack_ids = {c["technique_id"]: idx for idx, c in enumerate(current_candidates) if c.get("technique_id")}
     existing_d3fend_ids = {d["d3fend_id"] for d in current_d3fend if d.get("d3fend_id")}
+    existing_edr_ids = {e.get("event_id") for e in current_edr if isinstance(e, dict) and e.get("event_id")}
+    existing_siem_ids = {a.get("alert_id") for a in current_siem if isinstance(a, dict) and a.get("alert_id")}
 
     new_attack_added = 0
     new_d3fend_added = 0
+    new_edr_added = 0
+    new_siem_added = 0
     executed_query_strings: List[str] = []
 
     db: Session = SessionLocal()
@@ -832,6 +991,49 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
                         existing_d3fend_ids.add(did)
                         new_d3fend_added += 1
 
+            elif target == "EDR":
+                try:
+                    edr_service = MockEDRService()
+                    q_filters = q.get("filters") or {}
+                    edr_res = edr_service.search_events(
+                        query=q_text,
+                        host=q_filters.get("host"),
+                        user=q_filters.get("user"),
+                        event_type=q_filters.get("event_type"),
+                        limit=5,
+                    )
+                    for ev in edr_res.events:
+                        ev_dict = ev.model_dump()
+                        eid = ev_dict.get("event_id")
+                        if eid and eid not in existing_edr_ids:
+                            current_edr.append(ev_dict)
+                            existing_edr_ids.add(eid)
+                            new_edr_added += 1
+                except Exception as edr_err:
+                    logger.warning(f"Error executing EDR follow-up query '{q_text}': {edr_err}")
+
+            elif target == "SIEM":
+                try:
+                    siem_service = MockSIEMService()
+                    q_filters = q.get("filters") or {}
+                    siem_res = siem_service.search_alerts(
+                        query=q_text,
+                        host=q_filters.get("host"),
+                        user=q_filters.get("user"),
+                        category=q_filters.get("category"),
+                        severity=q_filters.get("severity"),
+                        limit=5,
+                    )
+                    for al in siem_res.alerts:
+                        al_dict = al.model_dump()
+                        aid = al_dict.get("alert_id")
+                        if aid and aid not in existing_siem_ids:
+                            current_siem.append(al_dict)
+                            existing_siem_ids.add(aid)
+                            new_siem_added += 1
+                except Exception as siem_err:
+                    logger.warning(f"Error executing SIEM follow-up query '{q_text}': {siem_err}")
+
         # Re-evaluate active detection coverage for updated candidate set
         coverage_assessments = []
         all_target_tids = set(existing_attack_ids.keys())
@@ -878,17 +1080,26 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
 
     duration = round((time.perf_counter() - start) * 1000, 2)
 
+    normalized_ev = EvidenceNormalizer.normalize_collection(
+        attack_candidates=current_candidates,
+        d3fend_countermeasures=current_d3fend,
+        edr_events=current_edr,
+        siem_alerts=current_siem,
+    )
+
     history_item = InvestigationHistoryItemSchema(
         iteration=current_iteration,
         decision=state.get("investigation_decision", "CONTINUE"),
         queries_executed=executed_query_strings,
         new_attack_candidates_count=new_attack_added,
         new_d3fend_count=new_d3fend_added,
+        new_edr_events_count=new_edr_added,
+        new_siem_alerts_count=new_siem_added,
         evidence_status_before=state.get("evidence_assessment", {}).get("evidence_status", "UNKNOWN"),
         evidence_status_after="IN_PROGRESS",
         duration_ms=duration,
         # Bidirectional aliases for UI consistency
-        queries=[{"query": q.get("query"), "target": q.get("target"), "reason": q.get("reason")} for q in queries],
+        queries=[{"query": q.get("query"), "target": q.get("target"), "reason": q.get("reason"), "filters": q.get("filters", {})} for q in queries],
         new_candidates_added=new_attack_added,
         new_d3fend_added=new_d3fend_added,
     )
@@ -896,7 +1107,7 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
     hist_dict = history_item.model_dump()
     hist_dict["new_candidates_added"] = new_attack_added
     hist_dict["new_d3fend_added"] = new_d3fend_added
-    hist_dict["queries"] = [{"query": q.get("query"), "target": q.get("target"), "reason": q.get("reason")} for q in queries]
+    hist_dict["queries"] = [{"query": q.get("query"), "target": q.get("target"), "reason": q.get("reason"), "filters": q.get("filters", {})} for q in queries]
 
     updated_history = list(state.get("investigation_history", [])) + [hist_dict]
 
@@ -910,8 +1121,12 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
             "queries_executed": len(queries),
             "new_attack_candidates_added": new_attack_added,
             "new_d3fend_countermeasures_added": new_d3fend_added,
+            "new_edr_events_added": new_edr_added,
+            "new_siem_alerts_added": new_siem_added,
             "total_candidates": len(current_candidates),
             "total_d3fend": len(current_d3fend),
+            "total_edr_events": len(current_edr),
+            "total_siem_alerts": len(current_siem),
         },
         "error": None,
     }
@@ -919,6 +1134,9 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
     return {
         "candidate_techniques": current_candidates,
         "d3fend_countermeasures": current_d3fend,
+        "mock_edr_events": current_edr,
+        "mock_siem_alerts": current_siem,
+        "normalized_evidence": [e.model_dump() for e in normalized_ev],
         "coverage_records": coverage_assessments,
         "investigation_iteration": current_iteration,
         "investigation_history": updated_history,

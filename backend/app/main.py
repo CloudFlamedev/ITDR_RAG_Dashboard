@@ -11,6 +11,7 @@ from app.api.threats import router as threats_router
 from app.api.rag import router as rag_router
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
+from app.api.mock_security import router as mock_security_router
 
 settings = get_settings()
 
@@ -96,6 +97,7 @@ app.include_router(coverage_router)
 app.include_router(feeds_router)
 app.include_router(threats_router)
 app.include_router(rag_router)
+app.include_router(mock_security_router)
 
 
 @app.api_route("/", methods=["GET", "HEAD"], tags=["Root"])
