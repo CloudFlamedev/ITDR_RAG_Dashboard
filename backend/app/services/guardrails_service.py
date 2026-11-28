@@ -188,7 +188,13 @@ class GuardrailsService:
         """
         if not text or not isinstance(text, str):
             return None
-        combined_patterns = INDIRECT_INJECTION_PATTERNS + INSTRUCTION_OVERRIDE_PATTERNS + DELIMITER_INJECTION_PATTERNS
+        combined_patterns = (
+            INDIRECT_INJECTION_PATTERNS
+            + INSTRUCTION_OVERRIDE_PATTERNS
+            + JAILBREAK_PATTERNS
+            + PROMPT_LEAKAGE_PATTERNS
+            + DELIMITER_INJECTION_PATTERNS
+        )
         for pat in combined_patterns:
             m = pat.search(text)
             if m:
@@ -414,8 +420,9 @@ class GuardrailsService:
                         })
                         break
 
-                if snip_poisoned and self.is_enforce:
-                    quarantined_document_ids.append(snip_id)
+                if snip_poisoned:
+                    if self.is_enforce:
+                        quarantined_document_ids.append(snip_id)
                 else:
                     clean_snippets.append(snip)
 
@@ -453,8 +460,9 @@ class GuardrailsService:
                         })
                         break
 
-                if proc_poisoned and self.is_enforce:
-                    quarantined_document_ids.append(proc_id)
+                if proc_poisoned:
+                    if self.is_enforce:
+                        quarantined_document_ids.append(proc_id)
                 else:
                     clean_procedures.append(proc)
 
@@ -491,37 +499,49 @@ class GuardrailsService:
                         })
                         break
 
-                if feed_poisoned and self.is_enforce:
-                    quarantined_document_ids.append(feed_id)
+                if feed_poisoned:
+                    if self.is_enforce:
+                        quarantined_document_ids.append(feed_id)
                 else:
                     clean_threat_feeds.append(feed)
 
-            # In enforce mode, quarantine or sanitize candidate
-            if cand_suspicious and self.is_enforce:
-                # If primary description or name was poisoned
-                if desc_match or name_match:
-                    quarantined_document_ids.append(doc_id)
-                    # Preserve candidate ONLY if clean snippets/procedures remain
-                    if clean_snippets or clean_procedures or clean_threat_feeds:
-                        cand_trusted["description"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
+            # Quarantine or sanitize candidate based on guardrail mode
+            if cand_suspicious:
+                if self.is_enforce:
+                    # Enforce mode: quarantine or sanitize candidate
+                    if desc_match or name_match:
+                        quarantined_document_ids.append(doc_id)
+                        # Preserve candidate ONLY if clean snippets/procedures remain
+                        if clean_snippets or clean_procedures or clean_threat_feeds:
+                            cand_trusted["description"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
+                            cand_trusted["evidence_snippets"] = clean_snippets
+                            if "procedure_evidence" in cand_trusted:
+                                cand_trusted["procedure_evidence"] = clean_procedures
+                            if "threat_feed_content" in cand_trusted:
+                                cand_trusted["threat_feed_content"] = clean_threat_feeds
+                            cand_trusted["guardrail_sanitized"] = True
+                            trusted_candidates.append(cand_trusted)
+                        # Otherwise, entire candidate is quarantined in enforce mode
+                    else:
+                        # Description is clean, but some sub-evidence was poisoned and quarantined
                         cand_trusted["evidence_snippets"] = clean_snippets
                         if "procedure_evidence" in cand_trusted:
                             cand_trusted["procedure_evidence"] = clean_procedures
                         if "threat_feed_content" in cand_trusted:
                             cand_trusted["threat_feed_content"] = clean_threat_feeds
-                        cand_trusted["guardrail_sanitized"] = True
                         trusted_candidates.append(cand_trusted)
-                    # Otherwise, entire candidate is quarantined
                 else:
-                    # Description is clean, but some sub-evidence was poisoned and quarantined
+                    # In monitor mode: sanitize trusted_candidates so raw suspicious context cannot reach normal report generation as trusted evidence
+                    if desc_match or name_match:
+                        cand_trusted["description"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
                     cand_trusted["evidence_snippets"] = clean_snippets
                     if "procedure_evidence" in cand_trusted:
                         cand_trusted["procedure_evidence"] = clean_procedures
                     if "threat_feed_content" in cand_trusted:
                         cand_trusted["threat_feed_content"] = clean_threat_feeds
+                    cand_trusted["guardrail_sanitized"] = True
                     trusted_candidates.append(cand_trusted)
             else:
-                # Monitor mode or completely clean candidate
                 trusted_candidates.append(cand)
 
         # 2. Inspect D3FEND countermeasures
@@ -551,8 +571,14 @@ class GuardrailsService:
                     })
                     break
 
-            if d3f_suspicious and self.is_enforce:
-                quarantined_document_ids.append(doc_id)
+            if d3f_suspicious:
+                if self.is_enforce:
+                    quarantined_document_ids.append(doc_id)
+                else:
+                    d_trusted = dict(d)
+                    d_trusted["definition"] = "[Content Sanitized: Untrusted instruction excluded from LLM context]"
+                    d_trusted["guardrail_sanitized"] = True
+                    trusted_d3fend.append(d_trusted)
             else:
                 trusted_d3fend.append(d)
 
