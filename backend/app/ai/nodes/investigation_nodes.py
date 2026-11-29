@@ -59,7 +59,10 @@ def validate_and_normalize_retrieval_score(raw_score: Any) -> Optional[float]:
 # Regex to detect suspicious command execution, SQL injection, external script attempts, or path traversal in queries
 DISALLOWED_QUERY_PATTERNS = [
     re.compile(r"\b(exec|execute|system|popen|subprocess)\b", re.IGNORECASE),
-    re.compile(r"\b(select\s+.+\s+from|drop\s+table|union\s+select|insert\s+into|delete\s+from|update\s+.+\s+set)\b", re.IGNORECASE),
+    re.compile(
+        r"(\b(?:select\s+.+\s+from|drop\s+table|drop\s+database|union\s+(?:all\s+)?select|insert\s+into|delete\s+from|update\s+.+\s+set)\b|'\s*(?:or|and)\s+[\w'\"=]+|--|/\*|\*/)",
+        re.IGNORECASE,
+    ),
     re.compile(r"\b(https?://|ftp://|file://|gopher://|ldap://)\b", re.IGNORECASE),
     re.compile(r"\b(rm\s+-rf|curl\s+|wget\s+|chmod\s+|bash\s+-c|sh\s+-c|nc\s+-e|powershell\s+|cat\s+/)\b", re.IGNORECASE),
     re.compile(r"(\.\./|\.\.\\|/etc/|/proc/|/dev/|windows/system32)", re.IGNORECASE),
@@ -1089,13 +1092,13 @@ def execute_investigation(state: ThreatAnalysisState) -> Dict[str, Any]:
 
     history_item = InvestigationHistoryItemSchema(
         iteration=current_iteration,
-        decision=state.get("investigation_decision", "CONTINUE"),
+        decision=state.get("investigation_decision") or "CONTINUE",
         queries_executed=executed_query_strings,
         new_attack_candidates_count=new_attack_added,
         new_d3fend_count=new_d3fend_added,
         new_edr_events_count=new_edr_added,
         new_siem_alerts_count=new_siem_added,
-        evidence_status_before=state.get("evidence_assessment", {}).get("evidence_status", "UNKNOWN"),
+        evidence_status_before=(state.get("evidence_assessment") or {}).get("evidence_status", "UNKNOWN"),
         evidence_status_after="IN_PROGRESS",
         duration_ms=duration,
         # Bidirectional aliases for UI consistency
