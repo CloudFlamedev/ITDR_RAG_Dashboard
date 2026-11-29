@@ -81,6 +81,14 @@ class ThreatAnalysisState(TypedDict, total=False):
     investigation_decision: Optional[str]  # CONTINUE, GENERATE_REPORT, NEEDS_HUMAN_REVIEW, STOP
     investigation_status: Optional[str]    # NOT_STARTED, IN_PROGRESS, SUFFICIENT, MAX_ITERATIONS_REACHED, CONFLICT_DETECTED, STOPPED
 
+    # Mock EDR & Mock SIEM Telemetry & Normalization (Phase 2)
+    selected_scenario_id: Optional[str]
+    mock_edr_events: List[Dict[str, Any]]
+    mock_siem_alerts: List[Dict[str, Any]]
+    trusted_edr_events: List[Dict[str, Any]]
+    trusted_siem_alerts: List[Dict[str, Any]]
+    normalized_evidence: List[Dict[str, Any]]
+
     # Explicit Provider Selection & Invocation Tracking Telemetry
     llm_provider: Optional[str]
     llm_model: Optional[str]

@@ -117,6 +117,16 @@ def build_grounded_prompt(state: ThreatAnalysisState) -> Dict[str, Any]:
         evaluation_contexts.append(
             f"Active Detection Coverage: Technique {cov.get('technique_id')} (Status: {cov.get('status')}, Tools: {', '.join(cov.get('mapped_tools', []))})"
         )
+    edr_events = state.get("trusted_edr_events", state.get("mock_edr_events", []))
+    siem_alerts = state.get("trusted_siem_alerts", state.get("mock_siem_alerts", []))
+    for ev in edr_events[:5]:
+        evaluation_contexts.append(
+            f"Simulated EDR Event {ev.get('event_id')} ({ev.get('event_type')}) on {ev.get('host')} user {ev.get('user')}: {ev.get('command_line') or ev.get('process_name')}"
+        )
+    for al in siem_alerts[:5]:
+        evaluation_contexts.append(
+            f"Simulated SIEM Alert {al.get('alert_id')} '{al.get('alert_name')}' [{al.get('category')}] on {al.get('host')} user {al.get('user')} (Severity: {al.get('severity')})"
+        )
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -577,6 +587,16 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
         if state.get("trusted_d3fend_countermeasures") is not None
         else state.get("d3fend_countermeasures", [])
     )
+    trusted_edr = (
+        state.get("trusted_edr_events")
+        if state.get("trusted_edr_events") is not None
+        else state.get("mock_edr_events", [])
+    )
+    trusted_siem = (
+        state.get("trusted_siem_alerts")
+        if state.get("trusted_siem_alerts") is not None
+        else state.get("mock_siem_alerts", [])
+    )
 
     # Gather all valid source IDs from trusted candidates and countermeasures
     valid_source_ids = set()
@@ -587,6 +607,12 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
                 valid_source_ids.add(snip["source_id"])
     for d3f in trusted_d3f:
         valid_source_ids.add(f"d3f-tech-{d3f['d3fend_id']}")
+    for ev in trusted_edr:
+        if ev.get("event_id"):
+            valid_source_ids.add(f"edr-event-{ev['event_id']}")
+    for al in trusted_siem:
+        if al.get("alert_id"):
+            valid_source_ids.add(f"siem-alert-{al['alert_id']}")
 
     # Coerce and normalize schema before validation to absorb minor LLM formatting variances
     report_dict = _coerce_report_dict(report_dict)
@@ -704,6 +730,40 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
             valid_source_map[f"d3fend-{did.lower()}"] = d3f_entry
             valid_source_map[f"d3f-{did.lower()}"] = d3f_entry
 
+        for ev in trusted_edr:
+            eid = str(ev.get("event_id") or "").strip()
+            if eid:
+                edr_src = f"edr-event-{eid}"
+                edr_entry = {
+                    "source_id": edr_src,
+                    "external_id": eid,
+                    "source_url": None,
+                    "excerpt": f"Simulated EDR {ev.get('event_type')}: {ev.get('command_line') or ev.get('process_name')} on host {ev.get('host')} user {ev.get('user')}",
+                    "relevance_score": 1.0,
+                    "citation_role": "Simulated EDR Telemetry",
+                }
+                valid_source_map[edr_src] = edr_entry
+                valid_source_map[eid] = edr_entry
+                valid_source_map[edr_src.lower()] = edr_entry
+                valid_source_map[eid.lower()] = edr_entry
+
+        for al in trusted_siem:
+            aid = str(al.get("alert_id") or "").strip()
+            if aid:
+                siem_src = f"siem-alert-{aid}"
+                siem_entry = {
+                    "source_id": siem_src,
+                    "external_id": aid,
+                    "source_url": None,
+                    "excerpt": f"Simulated SIEM Alert: {al.get('alert_name')} [{al.get('category')}] on host {al.get('host')} user {al.get('user')}",
+                    "relevance_score": 1.0,
+                    "citation_role": "Simulated SIEM Telemetry",
+                }
+                valid_source_map[siem_src] = siem_entry
+                valid_source_map[aid] = siem_entry
+                valid_source_map[siem_src.lower()] = siem_entry
+                valid_source_map[aid.lower()] = siem_entry
+
         # Audit citations: filter out any fabricated citation IDs and resolve authentic metadata
         citations = []
         invalid_citations_count = 0
@@ -718,6 +778,8 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
                 or valid_source_map.get(s_id.replace("d3fend-", "d3f-tech-"))
                 or valid_source_map.get(s_id.replace("attack-", "att-tech-"))
                 or valid_source_map.get(s_id.replace("att-", "att-tech-"))
+                or valid_source_map.get(s_id.replace("edr-", "edr-event-"))
+                or valid_source_map.get(s_id.replace("siem-", "siem-alert-"))
             )
             if auth_rec:
                 # Resolve source URLs, titles and excerpts using authentic backend records
@@ -744,6 +806,14 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
                 d3f_src = f"d3f-tech-{def_t['d3fend_id']}"
                 if d3f_src in valid_source_map:
                     citations.append(valid_source_map[d3f_src])
+            for ev in trusted_edr[:2]:
+                edr_src = f"edr-event-{ev.get('event_id')}"
+                if edr_src in valid_source_map:
+                    citations.append(valid_source_map[edr_src])
+            for al in trusted_siem[:2]:
+                siem_src = f"siem-alert-{al.get('alert_id')}"
+                if siem_src in valid_source_map:
+                    citations.append(valid_source_map[siem_src])
 
         final_report["citations"] = citations
 
@@ -1002,6 +1072,41 @@ def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> D
             "citation_role": "Countermeasure",
         })
 
+    trusted_edr = (
+        state.get("trusted_edr_events")
+        if state.get("trusted_edr_events") is not None
+        else state.get("mock_edr_events", [])
+    )
+    trusted_siem = (
+        state.get("trusted_siem_alerts")
+        if state.get("trusted_siem_alerts") is not None
+        else state.get("mock_siem_alerts", [])
+    )
+
+    for ev in trusted_edr[:3]:
+        eid = str(ev.get("event_id") or "").strip()
+        if eid:
+            citations.append({
+                "source_id": f"edr-event-{eid}",
+                "external_id": eid,
+                "source_url": None,
+                "excerpt": f"Simulated EDR {ev.get('event_type')}: {ev.get('command_line') or ev.get('process_name')} on host {ev.get('host')} user {ev.get('user')}",
+                "relevance_score": 0.95,
+                "citation_role": "Simulated EDR Telemetry",
+            })
+
+    for al in trusted_siem[:3]:
+        aid = str(al.get("alert_id") or "").strip()
+        if aid:
+            citations.append({
+                "source_id": f"siem-alert-{aid}",
+                "external_id": aid,
+                "source_url": None,
+                "excerpt": f"Simulated SIEM Alert: {al.get('alert_name')} [{al.get('category')}] on host {al.get('host')} user {al.get('user')}",
+                "relevance_score": 0.95,
+                "citation_role": "Simulated SIEM Telemetry",
+            })
+
     actions = [
         {
             "priority": "Critical" if severity == "Critical" else "High",
@@ -1017,6 +1122,15 @@ def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> D
         }
     ]
 
+    overview_text = state.get("advisory_text", "")[:500]
+    simulated_notes = []
+    if trusted_edr:
+        simulated_notes.append(f"{len(trusted_edr)} simulated EDR endpoint events observed (MOCK_EDR).")
+    if trusted_siem:
+        simulated_notes.append(f"{len(trusted_siem)} simulated SIEM security alerts correlated (MOCK_SIEM).")
+    if simulated_notes:
+        overview_text += f"\n\nSimulated Telemetry Evidence: {' '.join(simulated_notes)} (Note: Observed simulated telemetry is evaluated separately from MITRE reference models)."
+
     return {
         "report_title": title,
         "executive_summary": (
@@ -1026,7 +1140,7 @@ def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> D
         ),
         "severity": severity,
         "severity_rationale": "Assessment reflects high privilege account interaction and potential domain credential exposure.",
-        "incident_overview": state.get("advisory_text", "")[:500],
+        "incident_overview": overview_text,
         "extracted_indicators": ind,
         "technique_candidates": candidate_items,
         "defensive_techniques": defensive_items,

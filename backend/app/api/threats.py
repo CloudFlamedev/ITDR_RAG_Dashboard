@@ -11,6 +11,7 @@ from app.models.threat_report import ThreatAnalysisReport, AnalysisCitation, Ana
 from app.models.auth import User
 from app.services.auth_service import AuthService
 from app.api.deps import require_permission, verify_csrf
+from app.data.mock_security_scenarios import get_scenario_by_id
 from app.core.telemetry import (
     observe,
     propagate_attributes,
@@ -86,6 +87,7 @@ class ThreatAnalysisRequest(BaseModel):
     view_mode: str = Field(default="ClientReq", description="ClientReq, MVP1, MVP2, MVP3")
     include_d3fend: bool = Field(default=True, description="Whether to retrieve and map MITRE D3FEND countermeasures")
     max_technique_candidates: int = Field(default=8, ge=1, le=25, description="Max candidate techniques to evaluate")
+    selected_scenario_id: Optional[str] = Field(default=None, description="Optional ID of mock security scenario")
 
 
 @router.get("/samples")
@@ -234,6 +236,13 @@ def analyze_threat(
         "investigation_history": [],
         "investigation_decision": None,
         "investigation_status": "NOT_STARTED",
+        # Mock Security Telemetry (Phase 2)
+        "selected_scenario_id": req.selected_scenario_id,
+        "mock_edr_events": list(get_scenario_by_id(req.selected_scenario_id).get("edr_events", [])) if (req.selected_scenario_id and get_scenario_by_id(req.selected_scenario_id)) else [],
+        "mock_siem_alerts": list(get_scenario_by_id(req.selected_scenario_id).get("siem_alerts", [])) if (req.selected_scenario_id and get_scenario_by_id(req.selected_scenario_id)) else [],
+        "trusted_edr_events": [],
+        "trusted_siem_alerts": [],
+        "normalized_evidence": [],
     }
 
     # Extract request session and user identity for Langfuse tracing
@@ -342,6 +351,11 @@ def analyze_threat(
         "investigation_history": result.get("investigation_history", []),
         "investigation_decision": result.get("investigation_decision"),
         "investigation_iteration": result.get("investigation_iteration", 0),
+        # Mock Security Telemetry (Phase 2)
+        "selected_scenario_id": result.get("selected_scenario_id"),
+        "mock_edr_events": result.get("trusted_edr_events", result.get("mock_edr_events", [])),
+        "mock_siem_alerts": result.get("trusted_siem_alerts", result.get("mock_siem_alerts", [])),
+        "normalized_evidence": result.get("normalized_evidence", []),
     }
 
 

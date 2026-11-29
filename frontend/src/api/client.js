@@ -157,6 +157,14 @@ export const apiClient = {
   // RAG Testing & Health
   searchRag: (payload) => api.post('/api/rag/search', payload).then((r) => r.data),
   getRagHealth: () => api.get('/api/rag/health').then((r) => r.data),
+
+  // Mock Security Telemetry (Phase 2)
+  getMockScenarios: () => api.get('/api/mock-security/scenarios').then((r) => r.data),
+  getMockScenario: (id) => api.get(`/api/mock-security/scenarios/${id}`).then((r) => r.data),
+  searchMockEdr: (params = {}) => api.get('/api/mock-security/edr/events/search', { params }).then((r) => r.data),
+  searchMockSiem: (params = {}) => api.get('/api/mock-security/siem/alerts/search', { params }).then((r) => r.data),
+  getMockAsset: (id) => api.get(`/api/mock-security/assets/${id}`).then((r) => r.data),
+  getMockSecurityHealth: () => api.get('/api/mock-security/health').then((r) => r.data),
 };
 
 export default apiClient;
