@@ -9,6 +9,7 @@ from langchain_core.messages import SystemMessage, HumanMessage
 from app.ai.state import ThreatAnalysisState
 from app.ai.prompts import SYSTEM_PROMPT, build_user_prompt
 from app.ai.output_schemas import ThreatAnalysisReportSchema
+from app.services.evidence_normalizer import EvidenceNormalizer
 from app.core.config import get_settings
 from app.core.telemetry import observe, langfuse_client, CallbackHandler, mask_sensitive_data
 from app.db.session import SessionLocal
@@ -92,6 +93,9 @@ def build_grounded_prompt(state: ThreatAnalysisState) -> Dict[str, Any]:
         else state.get("d3fend_countermeasures", [])
     )
     coverage = state.get("coverage_records", [])
+    edr_events = state.get("trusted_edr_events", state.get("mock_edr_events", []))
+    siem_alerts = state.get("trusted_siem_alerts", state.get("mock_siem_alerts", []))
+    evidence_gaps = state.get("evidence_gaps", [])
 
     user_prompt_str = build_user_prompt(
         advisory_text=state["advisory_text"],
@@ -99,6 +103,9 @@ def build_grounded_prompt(state: ThreatAnalysisState) -> Dict[str, Any]:
         d3fend_countermeasures=d3fend,
         coverage_records=coverage,
         extracted_indicators=state.get("extracted_indicators", {}),
+        edr_events=edr_events,
+        siem_alerts=siem_alerts,
+        evidence_gaps=evidence_gaps,
     )
 
     # Instrument exact context items actually formatted and passed to the LLM
@@ -547,6 +554,70 @@ def _coerce_report_dict(raw_dict: Any) -> Dict[str, Any]:
                 clean_citations.append(c)
     d["citations"] = clean_citations
 
+    # Coerce simulated_endpoint_observations
+    sim_obs = d.get("simulated_endpoint_observations")
+    clean_obs = []
+    if isinstance(sim_obs, list):
+        for o in sim_obs:
+            if isinstance(o, dict) and o.get("event_id"):
+                clean_o = dict(o)
+                clean_o["event_id"] = str(clean_o["event_id"]).strip()
+                clean_o["source"] = "MOCK_EDR"
+                clean_o["host"] = str(clean_o.get("host") or "UNKNOWN-HOST")
+                clean_o["user"] = str(clean_o.get("user") or "UNKNOWN-USER")
+                clean_o["event_type"] = str(clean_o.get("event_type") or "endpoint_event")
+                clean_o["process_name"] = str(clean_o.get("process_name")) if clean_o.get("process_name") else None
+                clean_o["command_line"] = str(clean_o.get("command_line")) if clean_o.get("command_line") else None
+                clean_o["technique_id"] = str(clean_o.get("technique_id")) if clean_o.get("technique_id") else None
+                clean_o["severity"] = str(clean_o.get("severity") or "MEDIUM")
+                clean_o["is_simulated"] = True
+                clean_o["details"] = dict(clean_o.get("details") or {}) if isinstance(clean_o.get("details"), dict) else {}
+                clean_obs.append(clean_o)
+    d["simulated_endpoint_observations"] = clean_obs
+
+    # Coerce simulated_siem_alerts
+    sim_alerts = d.get("simulated_siem_alerts")
+    clean_siem = []
+    if isinstance(sim_alerts, list):
+        for a in sim_alerts:
+            if isinstance(a, dict) and a.get("alert_id"):
+                clean_a = dict(a)
+                clean_a["alert_id"] = str(clean_a["alert_id"]).strip()
+                clean_a["source"] = "MOCK_SIEM"
+                clean_a["host"] = str(clean_a.get("host") or "UNKNOWN-HOST")
+                clean_a["user"] = str(clean_a.get("user") or "UNKNOWN-USER")
+                clean_a["alert_name"] = str(clean_a.get("alert_name") or "Security Alert")
+                clean_a["category"] = str(clean_a.get("category") or "security_alert")
+                clean_a["severity"] = str(clean_a.get("severity") or "HIGH")
+                clean_a["technique_id"] = str(clean_a.get("technique_id")) if clean_a.get("technique_id") else None
+                clean_a["is_simulated"] = True
+                clean_a["details"] = dict(clean_a.get("details") or {}) if isinstance(clean_a.get("details"), dict) else {}
+                clean_siem.append(clean_a)
+    d["simulated_siem_alerts"] = clean_siem
+
+    # Coerce evidence_correlations
+    corrs = d.get("evidence_correlations")
+    clean_corrs = []
+    if isinstance(corrs, list):
+        for c in corrs:
+            if isinstance(c, dict) and (c.get("correlation_type") or c.get("summary")):
+                clean_c = dict(c)
+                clean_c["correlation_id"] = str(clean_c["correlation_id"]) if clean_c.get("correlation_id") else None
+                clean_c["correlation_type"] = str(clean_c.get("correlation_type") or "correlation_id")
+                clean_c["entity_value"] = str(clean_c.get("entity_value") or clean_c.get("correlation_id") or "correlated_evidence")
+                clean_c["associated_edr_event_ids"] = [str(x) for x in clean_c.get("associated_edr_event_ids", [])] if isinstance(clean_c.get("associated_edr_event_ids"), list) else []
+                clean_c["associated_siem_alert_ids"] = [str(x) for x in clean_c.get("associated_siem_alert_ids", [])] if isinstance(clean_c.get("associated_siem_alert_ids"), list) else []
+                clean_c["associated_technique_ids"] = [str(x) for x in clean_c.get("associated_technique_ids", [])] if isinstance(clean_c.get("associated_technique_ids"), list) else []
+                clean_c["summary"] = str(clean_c.get("summary") or "Evidence correlation.")
+                clean_corrs.append(clean_c)
+    d["evidence_correlations"] = clean_corrs
+
+    # Coerce missing_evidence
+    if isinstance(d.get("missing_evidence"), list):
+        d["missing_evidence"] = [str(m) for m in d["missing_evidence"]]
+    else:
+        d["missing_evidence"] = []
+
     # Coerce extracted_indicators
     if not isinstance(d.get("extracted_indicators"), dict):
         d["extracted_indicators"] = {}
@@ -655,6 +726,68 @@ def validate_report_and_citations(state: ThreatAnalysisState) -> Dict[str, Any]:
                         "official_url": c.get("url"),
                     })
             final_report["technique_candidates"] = augmented_cands
+
+        # Ensure simulated_endpoint_observations contains retrieved EDR telemetry
+        if not final_report.get("simulated_endpoint_observations") and trusted_edr:
+            sim_obs = []
+            for ev in trusted_edr:
+                eid = str(ev.get("event_id") or "").strip()
+                if eid:
+                    sim_obs.append({
+                        "event_id": eid,
+                        "source": "MOCK_EDR",
+                        "timestamp": ev.get("timestamp"),
+                        "host": str(ev.get("host") or "UNKNOWN-HOST"),
+                        "user": str(ev.get("user") or "UNKNOWN-USER"),
+                        "event_type": str(ev.get("event_type") or "endpoint_event"),
+                        "process_name": str(ev["process_name"]) if ev.get("process_name") else None,
+                        "command_line": str(ev["command_line"]) if ev.get("command_line") else None,
+                        "technique_id": str(ev["technique_id"]) if ev.get("technique_id") else None,
+                        "severity": str(ev.get("severity") or "MEDIUM"),
+                        "is_simulated": True,
+                        "details": dict(ev.get("details") or {}),
+                    })
+            final_report["simulated_endpoint_observations"] = sim_obs
+
+        # Ensure simulated_siem_alerts contains retrieved SIEM alerts
+        if not final_report.get("simulated_siem_alerts") and trusted_siem:
+            sim_siem = []
+            for al in trusted_siem:
+                aid = str(al.get("alert_id") or "").strip()
+                if aid:
+                    sim_siem.append({
+                        "alert_id": aid,
+                        "source": "MOCK_SIEM",
+                        "timestamp": al.get("timestamp"),
+                        "host": str(al.get("host") or "UNKNOWN-HOST"),
+                        "user": str(al.get("user") or "UNKNOWN-USER"),
+                        "alert_name": str(al.get("alert_name") or "Security Alert"),
+                        "category": str(al.get("category") or "security_alert"),
+                        "severity": str(al.get("severity") or "HIGH"),
+                        "technique_id": str(al["technique_id"]) if al.get("technique_id") else None,
+                        "is_simulated": True,
+                        "details": dict(al.get("details") or {}),
+                    })
+            final_report["simulated_siem_alerts"] = sim_siem
+
+        # Ensure evidence_correlations is populated if telemetry is present
+        if not final_report.get("evidence_correlations") and (trusted_edr or trusted_siem):
+            norm_col = EvidenceNormalizer.normalize_collection(
+                candidate_techniques=trusted_cands,
+                d3fend_countermeasures=trusted_d3f,
+                edr_events=trusted_edr,
+                siem_alerts=trusted_siem,
+            )
+            final_report["evidence_correlations"] = EvidenceNormalizer.build_correlation_summaries(norm_col)
+
+        # Ensure missing_evidence is populated with remaining gaps
+        if not final_report.get("missing_evidence"):
+            raw_gaps = state.get("evidence_gaps") or []
+            final_report["missing_evidence"] = [
+                f"[{g.get('category', 'general').upper()}] {g.get('gap', str(g))}"
+                for g in raw_gaps
+                if isinstance(g, dict) and g.get("gap")
+            ]
 
         # Enforce exact-match trust boundary: untrusted LLM output cannot forge is_exact_match
         trusted_exact_ids = {
@@ -954,8 +1087,11 @@ def handle_insufficient_evidence_or_model_error(state: ThreatAnalysisState) -> D
             f"Highest similarity score across knowledge base was {highest_conf}, which is below the analytical threshold."
         ),
         "extracted_indicators": state.get("extracted_indicators", {}),
+        "simulated_endpoint_observations": [],
+        "simulated_siem_alerts": [],
         "technique_candidates": [],
         "defensive_techniques": [],
+        "evidence_correlations": [],
         "coverage_assessment": [],
         "recommended_actions": [
             {
@@ -964,6 +1100,10 @@ def handle_insufficient_evidence_or_model_error(state: ThreatAnalysisState) -> D
                 "action": "Collect additional diagnostic telemetry (Windows Event IDs 4624, 4672, Okta System Log, Azure AD Sign-in Logs).",
                 "rationale": "High-fidelity technique mapping requires explicit command lines, authentication protocols, or account names.",
             }
+        ],
+        "missing_evidence": [
+            "No verifiable endpoint telemetry observed",
+            "No verifiable SIEM alerts correlated",
         ],
         "uncertainties": [
             "No explicit MITRE ATT&CK or D3FEND identifiers found in input",
@@ -1131,6 +1271,58 @@ def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> D
     if simulated_notes:
         overview_text += f"\n\nSimulated Telemetry Evidence: {' '.join(simulated_notes)} (Note: Observed simulated telemetry is evaluated separately from MITRE reference models)."
 
+    simulated_endpoint_observations = []
+    for ev in trusted_edr:
+        eid = str(ev.get("event_id") or "").strip()
+        if eid:
+            simulated_endpoint_observations.append({
+                "event_id": eid,
+                "source": "MOCK_EDR",
+                "timestamp": ev.get("timestamp"),
+                "host": str(ev.get("host") or "UNKNOWN-HOST"),
+                "user": str(ev.get("user") or "UNKNOWN-USER"),
+                "event_type": str(ev.get("event_type") or "endpoint_event"),
+                "process_name": str(ev["process_name"]) if ev.get("process_name") else None,
+                "command_line": str(ev["command_line"]) if ev.get("command_line") else None,
+                "technique_id": str(ev["technique_id"]) if ev.get("technique_id") else None,
+                "severity": str(ev.get("severity") or "MEDIUM"),
+                "is_simulated": True,
+                "details": dict(ev.get("details") or {}),
+            })
+
+    simulated_siem_alerts = []
+    for al in trusted_siem:
+        aid = str(al.get("alert_id") or "").strip()
+        if aid:
+            simulated_siem_alerts.append({
+                "alert_id": aid,
+                "source": "MOCK_SIEM",
+                "timestamp": al.get("timestamp"),
+                "host": str(al.get("host") or "UNKNOWN-HOST"),
+                "user": str(al.get("user") or "UNKNOWN-USER"),
+                "alert_name": str(al.get("alert_name") or "Security Alert"),
+                "category": str(al.get("category") or "security_alert"),
+                "severity": str(al.get("severity") or "HIGH"),
+                "technique_id": str(al["technique_id"]) if al.get("technique_id") else None,
+                "is_simulated": True,
+                "details": dict(al.get("details") or {}),
+            })
+
+    norm_collection = EvidenceNormalizer.normalize_collection(
+        candidate_techniques=cands,
+        d3fend_countermeasures=d3fs,
+        edr_events=trusted_edr,
+        siem_alerts=trusted_siem,
+    )
+    evidence_correlations = EvidenceNormalizer.build_correlation_summaries(norm_collection)
+
+    raw_gaps = state.get("evidence_gaps") or []
+    missing_evidence = [
+        f"[{g.get('category', 'general').upper()}] {g.get('gap', str(g))}"
+        for g in raw_gaps
+        if isinstance(g, dict) and g.get("gap")
+    ]
+
     return {
         "report_title": title,
         "executive_summary": (
@@ -1142,10 +1334,14 @@ def _synthesize_grounded_report(state: ThreatAnalysisState, note: str = "") -> D
         "severity_rationale": "Assessment reflects high privilege account interaction and potential domain credential exposure.",
         "incident_overview": overview_text,
         "extracted_indicators": ind,
+        "simulated_endpoint_observations": simulated_endpoint_observations,
+        "simulated_siem_alerts": simulated_siem_alerts,
         "technique_candidates": candidate_items,
         "defensive_techniques": defensive_items,
+        "evidence_correlations": evidence_correlations,
         "coverage_assessment": coverages,
         "recommended_actions": actions,
+        "missing_evidence": missing_evidence,
         "uncertainties": [
             "Attribution to a specific threat actor group is unconfirmed by current indicators.",
             "Static analysis only; real-time sensor verification recommended.",

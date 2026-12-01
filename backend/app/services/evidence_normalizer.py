@@ -40,6 +40,7 @@ class NormalizedEvidenceSchema(BaseModel):
     description: str = Field(..., description="Verbatim or summarized analytical description")
     confidence: float = Field(default=0.8, description="Assessed confidence score [0.0, 1.0]")
     technique_ids: List[str] = Field(default_factory=list, description="Related MITRE ATT&CK technique IDs")
+    correlation_id: Optional[str] = Field(default=None, description="Optional correlation identifier linking related events")
     is_simulated: bool = Field(..., description="True if evidence represents simulated/synthetic telemetry")
     raw_data: Dict[str, Any] = Field(default_factory=dict, description="Preserved underlying source payload")
 
@@ -127,6 +128,7 @@ class EvidenceNormalizer:
         confidence = sev_map.get(str(event.get("severity")).upper(), 0.75)
 
         tids = [event["technique_id"]] if event.get("technique_id") else []
+        corr_id = event.get("correlation_id") or (event.get("details", {}) or {}).get("correlation_id")
 
         return NormalizedEvidenceSchema(
             evidence_id=f"edr-event-{eid}",
@@ -142,6 +144,7 @@ class EvidenceNormalizer:
             description=desc,
             confidence=confidence,
             technique_ids=tids,
+            correlation_id=corr_id,
             is_simulated=True,
             raw_data=dict(event),
         )
@@ -160,6 +163,7 @@ class EvidenceNormalizer:
         confidence = sev_map.get(str(alert.get("severity")).upper(), 0.80)
 
         tids = [alert["technique_id"]] if alert.get("technique_id") else []
+        corr_id = alert.get("correlation_id") or (alert.get("details", {}) or {}).get("correlation_id")
 
         return NormalizedEvidenceSchema(
             evidence_id=f"siem-alert-{aid}",
@@ -175,6 +179,7 @@ class EvidenceNormalizer:
             description=f"SIEM Alert '{name}' [{alert.get('category')}]: {desc}",
             confidence=confidence,
             technique_ids=tids,
+            correlation_id=corr_id,
             is_simulated=True,
             raw_data=dict(alert),
         )
@@ -216,3 +221,157 @@ class EvidenceNormalizer:
                     normalized.append(cls.normalize_siem_alert(a))
 
         return normalized
+
+    @staticmethod
+    def correlate_by_host(items: List[NormalizedEvidenceSchema]) -> Dict[str, List[NormalizedEvidenceSchema]]:
+        """Groups evidence items by host (case-insensitive key, preserving original evidence records)."""
+        grouped: Dict[str, List[NormalizedEvidenceSchema]] = {}
+        for item in items:
+            if item.host:
+                h_key = item.host.strip().upper()
+                grouped.setdefault(h_key, []).append(item)
+        return grouped
+
+    @staticmethod
+    def correlate_by_user(items: List[NormalizedEvidenceSchema]) -> Dict[str, List[NormalizedEvidenceSchema]]:
+        """Groups evidence items by user account (case-insensitive key, preserving original records)."""
+        grouped: Dict[str, List[NormalizedEvidenceSchema]] = {}
+        for item in items:
+            if item.user:
+                u_key = item.user.strip().lower()
+                grouped.setdefault(u_key, []).append(item)
+        return grouped
+
+    @staticmethod
+    def correlate_by_technique(items: List[NormalizedEvidenceSchema]) -> Dict[str, List[NormalizedEvidenceSchema]]:
+        """Groups evidence items by associated ATT&CK technique IDs."""
+        grouped: Dict[str, List[NormalizedEvidenceSchema]] = {}
+        for item in items:
+            tids = set()
+            if item.technique_id:
+                tids.add(item.technique_id.strip().upper())
+            for tid in item.technique_ids:
+                if tid:
+                    tids.add(tid.strip().upper())
+            for tid in tids:
+                grouped.setdefault(tid, []).append(item)
+        return grouped
+
+    @staticmethod
+    def correlate_by_correlation_id(items: List[NormalizedEvidenceSchema]) -> Dict[str, List[NormalizedEvidenceSchema]]:
+        """Groups evidence items by correlation_id where applicable."""
+        grouped: Dict[str, List[NormalizedEvidenceSchema]] = {}
+        for item in items:
+            if item.correlation_id:
+                cid = item.correlation_id.strip().upper()
+                grouped.setdefault(cid, []).append(item)
+        return grouped
+
+    @staticmethod
+    def sort_chronologically(
+        items: List[NormalizedEvidenceSchema], reverse: bool = False
+    ) -> List[NormalizedEvidenceSchema]:
+        """
+        Sorts evidence items chronologically by ISO 8601 timestamp.
+        Items without a timestamp are placed at the end while preserving their relative order.
+        """
+        with_ts = [it for it in items if it.timestamp]
+        without_ts = [it for it in items if not it.timestamp]
+
+        # Use string ISO 8601 comparison which orders properly for UTC format
+        sorted_ts = sorted(with_ts, key=lambda x: str(x.timestamp), reverse=reverse)
+        return sorted_ts + without_ts if not reverse else sorted_ts + without_ts
+
+    @staticmethod
+    def deduplicate_events(items: List[NormalizedEvidenceSchema]) -> List[NormalizedEvidenceSchema]:
+        """
+        Deduplicates evidence objects by exact unique key (source, raw_event_id or evidence_id).
+        Guarantees that distinct events sharing host/user are NEVER merged or dropped.
+        """
+        seen = set()
+        deduped: List[NormalizedEvidenceSchema] = []
+        for item in items:
+            key = (item.source, item.raw_event_id or item.evidence_id)
+            if key not in seen:
+                seen.add(key)
+                deduped.append(item)
+        return deduped
+
+    @classmethod
+    def build_correlation_summaries(
+        cls,
+        items: List[NormalizedEvidenceSchema],
+    ) -> List[Dict[str, Any]]:
+        """
+        Constructs high-level correlation summaries linking simulated EDR events,
+        SIEM alerts, and MITRE ATT&CK techniques by host, user, correlation_id, and technique.
+        """
+        summaries: List[Dict[str, Any]] = []
+
+        # 1. Group by correlation_id if any alerts/events have one
+        corr_id_groups = cls.correlate_by_correlation_id(items)
+        for cid, group in corr_id_groups.items():
+            edr_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_EDR"]
+            siem_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_SIEM"]
+            tech_ids = sorted(list({t for it in group for t in it.technique_ids if t}))
+            summaries.append({
+                "correlation_id": cid,
+                "correlation_type": "correlation_id",
+                "entity_value": cid,
+                "associated_edr_event_ids": edr_ids,
+                "associated_siem_alert_ids": siem_ids,
+                "associated_technique_ids": tech_ids,
+                "summary": f"Campaign correlation group '{cid}' links {len(edr_ids)} EDR events and {len(siem_ids)} SIEM alerts across techniques: {', '.join(tech_ids) if tech_ids else 'N/A'}.",
+            })
+
+        # 2. Group by host (for hosts with multiple events/alerts)
+        host_groups = cls.correlate_by_host(items)
+        for host, group in host_groups.items():
+            edr_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_EDR"]
+            siem_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_SIEM"]
+            if edr_ids or siem_ids:
+                tech_ids = sorted(list({t for it in group for t in it.technique_ids if t}))
+                summaries.append({
+                    "correlation_id": f"HOST-{host}",
+                    "correlation_type": "host",
+                    "entity_value": host,
+                    "associated_edr_event_ids": edr_ids,
+                    "associated_siem_alert_ids": siem_ids,
+                    "associated_technique_ids": tech_ids,
+                    "summary": f"Host '{host}' correlates {len(edr_ids)} endpoint events and {len(siem_ids)} security alerts.",
+                })
+
+        # 3. Group by user (for users with multiple events/alerts)
+        user_groups = cls.correlate_by_user(items)
+        for user, group in user_groups.items():
+            edr_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_EDR"]
+            siem_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_SIEM"]
+            if edr_ids or siem_ids:
+                tech_ids = sorted(list({t for it in group for t in it.technique_ids if t}))
+                summaries.append({
+                    "correlation_id": f"USER-{user.upper()}",
+                    "correlation_type": "user",
+                    "entity_value": user,
+                    "associated_edr_event_ids": edr_ids,
+                    "associated_siem_alert_ids": siem_ids,
+                    "associated_technique_ids": tech_ids,
+                    "summary": f"User account '{user}' correlates {len(edr_ids)} endpoint events and {len(siem_ids)} security alerts.",
+                })
+
+        # 4. Group by technique
+        tech_groups = cls.correlate_by_technique(items)
+        for tid, group in tech_groups.items():
+            edr_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_EDR"]
+            siem_ids = [it.raw_event_id or it.evidence_id for it in group if it.source == "MOCK_SIEM"]
+            if edr_ids and siem_ids:
+                summaries.append({
+                    "correlation_id": f"TECH-{tid}",
+                    "correlation_type": "technique",
+                    "entity_value": tid,
+                    "associated_edr_event_ids": edr_ids,
+                    "associated_siem_alert_ids": siem_ids,
+                    "associated_technique_ids": [tid],
+                    "summary": f"Technique '{tid}' bridges simulated EDR telemetry ({len(edr_ids)} events) and SIEM alerts ({len(siem_ids)} alerts).",
+                })
+
+        return summaries

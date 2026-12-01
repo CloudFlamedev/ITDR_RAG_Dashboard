@@ -127,3 +127,94 @@ def test_normalize_collection_combined():
 
     reference_flags = {c.is_simulated for c in collection if c.source_system in ["MITRE_ATTACK", "MITRE_D3FEND"]}
     assert reference_flags == {False}
+
+
+def test_correlation_id_preservation():
+    """Verifies that correlation_id is preserved during normalization for EDR and SIEM."""
+    edr_evt = {
+        "event_id": "EDR-999",
+        "host": "DC-01",
+        "user": "svc_admin",
+        "correlation_id": "CORR-CRED-01",
+    }
+    siem_alt = {
+        "alert_id": "SIEM-999",
+        "host": "DC-01",
+        "user": "svc_admin",
+        "correlation_id": "CORR-CRED-01",
+    }
+
+    norm_edr = EvidenceNormalizer.normalize_edr_event(edr_evt)
+    norm_siem = EvidenceNormalizer.normalize_siem_alert(siem_alt)
+
+    assert norm_edr.correlation_id == "CORR-CRED-01"
+    assert norm_siem.correlation_id == "CORR-CRED-01"
+
+
+def test_correlate_by_host_and_user():
+    """Verifies that grouping by host and user preserves individual event records without merging."""
+    events = [
+        EvidenceNormalizer.normalize_edr_event({"event_id": "EDR-1", "host": "WIN-DC-01", "user": "svc_admin"}),
+        EvidenceNormalizer.normalize_edr_event({"event_id": "EDR-2", "host": "WIN-DC-01", "user": "svc_admin"}),
+        EvidenceNormalizer.normalize_siem_alert({"alert_id": "SIEM-1", "host": "WIN-DC-01", "user": "svc_admin"}),
+        EvidenceNormalizer.normalize_edr_event({"event_id": "EDR-3", "host": "WIN-FILE-02", "user": "ad_operator"}),
+    ]
+
+    by_host = EvidenceNormalizer.correlate_by_host(events)
+    assert len(by_host["WIN-DC-01"]) == 3
+    assert len(by_host["WIN-FILE-02"]) == 1
+
+    # Verify each distinct event is preserved (not collapsed)
+    dc_event_ids = {e.raw_event_id for e in by_host["WIN-DC-01"]}
+    assert dc_event_ids == {"EDR-1", "EDR-2", "SIEM-1"}
+
+    by_user = EvidenceNormalizer.correlate_by_user(events)
+    assert len(by_user["svc_admin"]) == 3
+    assert len(by_user["ad_operator"]) == 1
+
+
+def test_chronological_ordering():
+    """Verifies chronological sorting orders events from earliest to latest and places untimestamped at end."""
+    e1 = EvidenceNormalizer.normalize_edr_event({"event_id": "E1", "timestamp": "2026-11-28T10:15:00Z"})
+    e2 = EvidenceNormalizer.normalize_edr_event({"event_id": "E2", "timestamp": "2026-11-28T10:10:00Z"})
+    e3 = EvidenceNormalizer.normalize_siem_alert({"alert_id": "S1", "timestamp": "2026-11-28T10:20:00Z"})
+    ref = EvidenceNormalizer.normalize_attack_candidate({"technique_id": "T1003.001", "name": "LSASS Dump"})
+
+    sorted_ev = EvidenceNormalizer.sort_chronologically([e1, e3, e2, ref])
+    assert [x.raw_event_id for x in sorted_ev] == ["E2", "E1", "S1", "att-tech-T1003.001"]
+
+
+def test_deduplicate_events_preserves_distinct_records():
+    """Verifies that deduplication removes true duplicates but NEVER merges distinct events with same host/user."""
+    e1 = EvidenceNormalizer.normalize_edr_event({"event_id": "E1", "host": "DC-01", "user": "admin"})
+    e1_dup = EvidenceNormalizer.normalize_edr_event({"event_id": "E1", "host": "DC-01", "user": "admin"})
+    e2 = EvidenceNormalizer.normalize_edr_event({"event_id": "E2", "host": "DC-01", "user": "admin"})
+
+    deduped = EvidenceNormalizer.deduplicate_events([e1, e1_dup, e2])
+    assert len(deduped) == 2
+    assert [x.raw_event_id for x in deduped] == ["E1", "E2"]
+
+
+def test_build_correlation_summaries():
+    """Verifies that correlation summaries link events by correlation_id, host, user, and technique."""
+    e1 = EvidenceNormalizer.normalize_edr_event({
+        "event_id": "EDR-1001",
+        "host": "WIN-DC-01",
+        "user": "svc_admin",
+        "technique_id": "T1003.001",
+        "correlation_id": "CORR-CRED-01",
+    })
+    s1 = EvidenceNormalizer.normalize_siem_alert({
+        "alert_id": "SIEM-2001",
+        "host": "WIN-DC-01",
+        "user": "svc_admin",
+        "technique_id": "T1003.001",
+        "correlation_id": "CORR-CRED-01",
+    })
+
+    summaries = EvidenceNormalizer.build_correlation_summaries([e1, s1])
+    corr_types = {s["correlation_type"] for s in summaries}
+    assert "correlation_id" in corr_types
+    assert "host" in corr_types
+    assert "user" in corr_types
+    assert "technique" in corr_types

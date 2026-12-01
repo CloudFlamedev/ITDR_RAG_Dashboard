@@ -135,17 +135,42 @@ ${rep.executive_summary}
 ## Incident Overview
 ${rep.incident_overview}
 
+## Simulated Endpoint Observations (EDR)
+${(rep.simulated_endpoint_observations && rep.simulated_endpoint_observations.length > 0)
+  ? rep.simulated_endpoint_observations.map(ev => `- [${ev.event_id}] **${ev.event_type}** on \`${ev.host}\` (${ev.user}): \`${ev.command_line || ev.process_name || 'N/A'}\` (Time: ${ev.timestamp || 'N/A'}, Severity: ${ev.severity || 'N/A'}, Simulated: ${ev.is_simulated})`).join('\n')
+  : '_No simulated endpoint events observed._'}
+
+## Simulated SIEM Security Alerts
+${(rep.simulated_siem_alerts && rep.simulated_siem_alerts.length > 0)
+  ? rep.simulated_siem_alerts.map(al => `- [${al.alert_id}] **${al.alert_name}** [${al.category}] on \`${al.host}\` (${al.user}) - Severity: ${al.severity} (Time: ${al.timestamp || 'N/A'}, Simulated: ${al.is_simulated})`).join('\n')
+  : '_No simulated SIEM alerts correlated._'}
+
 ## Candidate MITRE ATT&CK Techniques
 ${rep.technique_candidates?.map(c => `- **${c.technique_id}: ${c.name}** (Confidence: ${c.relevance_score})\n  *Rationale*: ${c.rationale}`).join('\n\n')}
 
 ## Mapped MITRE D3FEND Countermeasures
 ${rep.defensive_techniques?.map(d => `- **${d.d3fend_id}: ${d.name}** (${d.relationship_type})\n  *Provenance*: ${d.provenance}\n  *Action*: ${d.rationale}`).join('\n\n')}
 
+## Evidence Correlations
+${(rep.evidence_correlations && rep.evidence_correlations.length > 0)
+  ? rep.evidence_correlations.map(ec => `- **${ec.correlation_type.toUpperCase()}** (\`${ec.entity_value}\`): ${ec.summary}`).join('\n')
+  : '_No multi-source correlations identified._'}
+
 ## Coverage Assessment & Gaps
 ${rep.coverage_assessment?.map(cov => `- **${cov.technique_id}**: Status ${cov.status.toUpperCase()} (${cov.active_rules_count} rules deployed across ${cov.mapped_tools?.join(', ') || 'None'})`).join('\n')}
 
 ## Recommended Actions
 ${rep.recommended_actions?.map(a => `- [${a.priority}] **${a.category}**: ${a.action} (${a.rationale})`).join('\n')}
+
+## Missing Evidence & Telemetry Gaps
+${(rep.missing_evidence && rep.missing_evidence.length > 0)
+  ? rep.missing_evidence.map(g => `- ${g}`).join('\n')
+  : '_All planned telemetry and intelligence was successfully acquired._'}
+
+## Uncertainties & Unknowns
+${(rep.uncertainties && rep.uncertainties.length > 0)
+  ? rep.uncertainties.map(u => `- ${u}`).join('\n')
+  : '_None identified._'}
 
 ## Grounded Citations
 ${analysisResult.citations?.map(cit => `- [${cit.external_id}] (${cit.citation_role}) "${cit.excerpt}" - Source: ${cit.source_id}`).join('\n')}
